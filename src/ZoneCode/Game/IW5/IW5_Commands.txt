@@ -1,6 +1,10 @@
 // Game: Modern Warfare 3 (IW5)
 game IW5;
+#ifdef ARCH_x64
+wordsize 64;
+#else
 wordsize 32;
+#endif
 
 // Game Assets
 asset PhysPreset AssetPhysPreset;

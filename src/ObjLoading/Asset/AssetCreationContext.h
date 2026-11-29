@@ -101,6 +101,10 @@ public:
         return AssetPoolIterators<SubAsset_t>(*m_sub_asset_pools[SubAsset_t::EnumEntry]);
     }
 
+    // MW3 x64 fork: adds the asset to the zone as a reference (",name"), for assets the game always has
+    // (for example the engine images "$identitynormalmap" of code_post_gfx).
+    XAssetInfoGeneric* LoadAsReference(asset_type_t assetType, const std::string& assetName);
+
 private:
     [[nodiscard]] XAssetInfoGeneric* LoadDefaultAssetDependency(asset_type_t assetType, const std::string& assetName);
 

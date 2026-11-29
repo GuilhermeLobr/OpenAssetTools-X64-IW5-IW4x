@@ -645,8 +645,10 @@ namespace IW5
         XBoneInfo* boneInfo;
         float radius;
         Bounds bounds;
-        unsigned short* invHighMipRadius;
+        // MW3 x64 fork: memUsage comes before invHighMipRadius. Same offsets on x86 (4+4) but on x64 the header is 416 bytes
+        // (prop_dogtags_foe in patch_survival.ff: int 0x4a7f right after bounds, then the 8-byte pointer).
         int memUsage;
+        unsigned short* invHighMipRadius;
         PhysPreset* physPreset;
         PhysCollmap* physCollmap;
         float quantization;
@@ -711,7 +713,14 @@ namespace IW5
     struct water_t
     {
         WaterWritable writable;
+        // MW3 x64 fork: H0 is split into real/imaginary float arrays (M*N each), header is 96 bytes
+        // (wc/docks_water in london.ff: 3 following pointers, 12288 bytes of data for M = N = 32).
+#ifdef ARCH_x64
+        float* H0X;
+        float* H0Y;
+#else
         complex_s* H0;
+#endif
         float* wTerm;
         int M;
         int N;
@@ -966,7 +975,10 @@ namespace IW5
         MaterialTextureDef* textureTable;
         MaterialConstantDef* constantTable;
         GfxStateBits* stateBitsTable;
+        // MW3 x64 fork: the x64 game has no subMaterials field (header is 128 bytes, see mc/me_brick_01 in common_survival.ff)
+#ifndef ARCH_x64
         const char** subMaterials;
+#endif
     };
 
     struct GfxShaderLoadDef
@@ -1585,6 +1597,28 @@ namespace IW5
         const char* name;
     };
 
+    // MW3 x64 fork: the x64 game does not use the Miles AILSOUNDINFO. Its header is WAVEFORMATEX-like
+    // (chaos/chaos_bank.wav in patch_survival.ff: format 1, 2 channels, 48000 Hz, 192000 B/s, block align 4, 16 bits),
+    // then 44 (offset of the data in the source .wav), data_len (0x51100, same as the x86 zone) and two null pointers.
+    // Field names are kept so the existing code compiles; unknown0/unknown1 are not interpreted.
+#ifdef ARCH_x64
+    struct AILSOUNDINFO
+    {
+        unsigned short format;
+        unsigned short channels;
+        unsigned int rate;
+        unsigned int avgBytesPerSec;
+        unsigned short block_size;
+        unsigned short bits;
+        unsigned short cbSize;
+        unsigned short unknown0;
+        unsigned int dataOffset;
+        unsigned int data_len;
+        unsigned int unknown1;
+        const void* data_ptr;
+        const void* initial_ptr;
+    };
+#else
     struct AILSOUNDINFO
     {
         int format;
@@ -1597,6 +1631,7 @@ namespace IW5
         unsigned int block_size;
         const void* initial_ptr;
     };
+#endif
 
     struct MssSound
     {
@@ -1623,6 +1658,27 @@ namespace IW5
         SoundFileRef u;
     };
 
+    // MW3 x64 fork: speaker maps were redesigned in the x64 game (see ',$default' / 'music' in patch_survival.ff).
+    // Each entry is 8 bytes: input channel, speaker, 2 bytes padding, level. A stereo level pair of the x86 zone
+    // becomes two entries (input 0 and input 1), so the counts are 2/6/4/12 instead of 2/6/2/6.
+#ifdef ARCH_x64
+    struct MSSSpeakerLevels
+    {
+        unsigned char inputChannel;
+        unsigned char speaker;
+        unsigned short unknown;
+        float level;
+    };
+
+    // 12 bytes: the pointer is only 4-aligned (offset 20 inside SpeakerMap), so this struct is packed to 4.
+#pragma pack(push, 4)
+    struct MSSChannelMap
+    {
+        int speakerCount;
+        MSSSpeakerLevels* speakers;
+    };
+#pragma pack(pop)
+#else
     struct MSSSpeakerLevels
     {
         int speaker;
@@ -1635,6 +1691,7 @@ namespace IW5
         int speakerCount;
         MSSSpeakerLevels speakers[6];
     };
+#endif
 
     struct SpeakerMap
     {
@@ -2001,7 +2058,12 @@ namespace IW5
         DynEntityClient* dynEntClientList[DYNENT_DRAW_COUNT];
         DynEntityColl* dynEntCollList[DYNENT_COLL_COUNT];
         unsigned int checksum;
+        // MW3 x64 fork: 44 zero bytes follow the checksum (header is 512 bytes, ClipMaterial array starts at 512 in berlin.ff)
+#ifdef ARCH_x64
+        unsigned char padding[44];
+#else
         unsigned char padding[20];
+#endif
     };
 
     struct ComPrimaryLight
