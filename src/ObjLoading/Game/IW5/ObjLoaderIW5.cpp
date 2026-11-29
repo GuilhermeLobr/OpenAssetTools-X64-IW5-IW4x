@@ -1,5 +1,7 @@
 #include "ObjLoaderIW5.h"
 
+#include "Mw2/LoaderMw2IW5.h"
+
 #include "Asset/GlobalAssetPoolsLoader.h"
 #include "Game/IW5/AssetMarkerIW5.h"
 #include "Game/IW5/Font/FontLoaderIW5.h"
@@ -189,4 +191,6 @@ void ObjLoader::ConfigureCreatorCollection(AssetCreatorCollection& collection, Z
     ConfigureDefaultCreators(collection, zone);
     ConfigureLoaders(collection, zone, searchPath, gdt);
     ConfigureGlobalAssetPoolsLoaders(collection, zone);
+    // MW3 x64 fork: last, convert assets of MW2 zones given with -l
+    IW5::mw2::ConfigureMw2Converters(collection, zone, zone.Memory());
 }

@@ -9,9 +9,10 @@ public:
     static constexpr auto DEFAULT_BASE_FOLDER = ".";
     static constexpr auto DEFAULT_CACHE_FOLDER = "?base?/.oat/cache/?project?";
     static constexpr auto DEFAULT_OUTPUT_FOLDER = "?base?/zone_out/?project?";
-    static constexpr auto DEFAULT_ASSET_SEARCH_PATH = "?base?/raw;?base?/raw/?game?;?base?/zone_raw/?project?;?bin?/raw/?game?";
-    static constexpr auto DEFAULT_GDT_SEARCH_PATH = "?base?/source_data;?base?/zone_raw/?project?/source_data";
-    static constexpr auto DEFAULT_SOURCE_SEARCH_PATH = "?base?/zone_raw/?project?;?base?/zone_raw/?project?/zone_source;?base?/zone_source";
+    // MW3 x64 fork: also the decompiled scripts and the Unlinker output folder (zone_dump), searched last
+    static constexpr auto DEFAULT_ASSET_SEARCH_PATH = "?base?/raw;?base?/raw/?game?;?base?/zone_raw/?project?;?base?/decompiled/?project?;?base?/zone_dump/zone_raw/?project?;?base?/zone_dump/decompiled/?project?;?bin?/raw/?game?";
+    static constexpr auto DEFAULT_GDT_SEARCH_PATH = "?base?/source_data;?base?/zone_raw/?project?/source_data;?base?/zone_dump/zone_raw/?project?/source_data";
+    static constexpr auto DEFAULT_SOURCE_SEARCH_PATH = "?base?/zone_raw/?project?;?base?/zone_raw/?project?/zone_source;?base?/zone_source;?base?/zone_dump/zone_raw/?project?;?base?/zone_dump/zone_raw/?project?/zone_source";
 
     LinkerArgs();
     bool ParseArgs(int argc, const char** argv, bool& shouldContinue);
@@ -26,6 +27,11 @@ public:
     std::vector<std::string> m_asset_search_paths;
     std::vector<std::string> m_gdt_search_paths;
     std::vector<std::string> m_source_search_paths;
+
+    // MW3 x64 fork: --x86 builds a 32-bit zone with the bundled 32-bit OAT (x86/Linker.exe)
+    bool m_target_x86 = false;
+    bool m_target_x64 = false;
+    std::vector<std::string> m_passthrough_args;
 
 private:
     /**
