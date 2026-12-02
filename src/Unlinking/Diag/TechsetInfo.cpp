@@ -1,7 +1,7 @@
 #include "TechsetInfo.h"
 
-#include "Game/IW4/GameAssetPoolIW4.h"
-#include "Game/IW5/GameAssetPoolIW5.h"
+#include "Game/IW4/IW4.h"
+#include "Game/IW5/IW5.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -73,10 +73,9 @@ namespace
 
 namespace
 {
-    template<typename Pools> void PrintSoundsIW4(const Pools& pools)
+    void PrintSoundsIW4(const Zone& zone)
     {
-        if (pools.m_sound)
-            for (const auto* info : *pools.m_sound)
+        for (const auto* info : zone.m_pools.PoolAssets<IW4::AssetSound>())
             {
                 const auto* list = info->Asset();
                 for (auto i = 0; list->head && i < list->count; i++)
@@ -96,15 +95,13 @@ namespace
                     std::cout << '\n';
                 }
             }
-        if (pools.m_phys_preset)
-            for (const auto* info : *pools.m_phys_preset)
-                std::cout << "PHY " << info->m_name << '\n';
+        for (const auto* info : zone.m_pools.PoolAssets<IW4::AssetPhysPreset>())
+            std::cout << "PHY " << info->m_name << '\n';
     }
 
-    template<typename Pools> void PrintSoundsIW5(const Pools& pools)
+    void PrintSoundsIW5(const Zone& zone)
     {
-        if (pools.m_sound)
-            for (const auto* info : *pools.m_sound)
+        for (const auto* info : zone.m_pools.PoolAssets<IW5::AssetSound>())
             {
                 const auto* list = info->Asset();
                 for (auto i = 0; list->head && i < list->count; i++)
@@ -126,8 +123,7 @@ namespace
                     std::cout << '\n';
                 }
             }
-        if (pools.m_phys_preset)
-            for (const auto* info : *pools.m_phys_preset)
+        for (const auto* info : zone.m_pools.PoolAssets<IW5::AssetPhysPreset>())
             {
                 const auto* p = info->Asset();
                 std::cout << "PHY " << info->m_name << " minMom=" << p->minMomentum << " maxMom=" << p->maxMomentum << " minPitch=" << p->minPitch
@@ -147,48 +143,37 @@ namespace diag
     {
         if (zone.m_game_id == GameId::IW4)
         {
-            const auto* pools = dynamic_cast<GameAssetPoolIW4*>(zone.m_pools.get());
-            if (pools && pools->m_technique_set)
             {
-                for (const auto* info : *pools->m_technique_set)
+                for (const auto* info : zone.m_pools.PoolAssets<IW4::AssetTechniqueSet>())
                     PrintTechniqueSet(*info->Asset());
             }
-            if (pools && pools->m_image)
             {
-                for (const auto* info : *pools->m_image)
+                for (const auto* info : zone.m_pools.PoolAssets<IW4::AssetImage>())
                     PrintImage(*info->Asset(), info->Asset()->useSrgbReads, info->Asset()->delayLoadPixels);
             }
-            if (pools && pools->m_xmodel)
             {
-                for (const auto* info : *pools->m_xmodel)
+                for (const auto* info : zone.m_pools.PoolAssets<IW4::AssetXModel>())
                     PrintModelIW4(*info->Asset());
             }
-            if (pools)
-                PrintSoundsIW4(*pools);
+            PrintSoundsIW4(zone);
         }
         else if (zone.m_game_id == GameId::IW5)
         {
-            const auto* pools = dynamic_cast<GameAssetPoolIW5*>(zone.m_pools.get());
-            if (pools && pools->m_technique_set)
             {
-                for (const auto* info : *pools->m_technique_set)
+                for (const auto* info : zone.m_pools.PoolAssets<IW5::AssetTechniqueSet>())
                     PrintTechniqueSet(*info->Asset());
             }
-            if (pools && pools->m_image)
             {
-                for (const auto* info : *pools->m_image)
+                for (const auto* info : zone.m_pools.PoolAssets<IW5::AssetImage>())
                     PrintImage(*info->Asset(), info->Asset()->flags, info->Asset()->levelCount);
             }
-            if (pools && pools->m_xmodel)
             {
-                for (const auto* info : *pools->m_xmodel)
+                for (const auto* info : zone.m_pools.PoolAssets<IW5::AssetXModel>())
                     PrintModelIW5(*info->Asset());
             }
-            if (pools)
-                PrintSoundsIW5(*pools);
-            if (pools && pools->m_weapon)
+            PrintSoundsIW5(zone);
             {
-                for (const auto* info : *pools->m_weapon)
+                for (const auto* info : zone.m_pools.PoolAssets<IW5::AssetWeapon>())
                 {
                     const auto* w = info->Asset();
                     const auto* d = w->weapDef;
@@ -215,9 +200,8 @@ namespace diag
                               << " altWeapon=" << w->altWeapon << std::endl;
                 }
             }
-            if (pools && pools->m_fx)
             {
-                for (const auto* info : *pools->m_fx)
+                for (const auto* info : zone.m_pools.PoolAssets<IW5::AssetFx>())
                 {
                     const auto* fx = info->Asset();
                     std::cout << "FX " << info->m_name << " occBias=" << fx->occlusionQueryDepthBias << " occIn=" << fx->occlusionQueryFadeIn

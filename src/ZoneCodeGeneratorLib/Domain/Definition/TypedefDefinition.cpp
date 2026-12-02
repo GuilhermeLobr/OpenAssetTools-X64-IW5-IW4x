@@ -22,6 +22,15 @@ unsigned TypedefDefinition::GetAlignment() const
     return m_type_declaration->GetAlignment();
 }
 
+unsigned TypedefDefinition::GetBlockAlignment() const
+{
+    if (m_has_alignment_override)
+    {
+        return m_alignment_override;
+    }
+    return m_type_declaration->GetBlockAlignment();
+}
+
 bool TypedefDefinition::GetForceAlignment() const
 {
     return m_has_alignment_override || m_type_declaration->GetForceAlignment();

@@ -174,7 +174,7 @@ namespace gsc_decompile
             return;
         }
 
-        // zone_dump/zone_raw/<zone> -> zone_dump/decompiled/<zone>
+        // zone_dump/iw5/<zone> -> zone_dump/iw5/decompiled/<zone> (and zone_raw/<zone> -> decompiled/<zone>)
         auto base = zoneOutputFolder.parent_path();
         if (base.filename() == "zone_raw")
             base = base.parent_path();

@@ -12,6 +12,7 @@ public:
     [[nodiscard]] unsigned GetAlignment() const override;
     [[nodiscard]] bool GetForceAlignment() const override;
     [[nodiscard]] unsigned GetSize() const override;
+    [[nodiscard]] unsigned GetBlockAlignment() const override;
 
     bool m_has_alignment_override;
     unsigned m_alignment_override;

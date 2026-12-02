@@ -3,7 +3,7 @@
 #include "Asset/AssetRegistration.h"
 #include "Game/IW4/IW4.h"
 #include "Game/IW5/IW5.h"
-#include "Pool/GlobalAssetPool.h"
+#include "Mw2GlobalPoolsIW5.h"
 #include "Utils/Logging/Log.h"
 
 #include <cstring>
@@ -129,7 +129,7 @@ namespace
 
         AssetCreationResult CreateAsset(const std::string& assetName, AssetCreationContext& context) override
         {
-            const auto* info = GlobalAssetPool<IW4::WeaponCompleteDef>::GetAssetByName(assetName);
+            const auto* info = IW5::mw2::GetGlobalAsset<IW4::WeaponCompleteDef>(assetName);
             if (!info || info->IsReference())
                 return AssetCreationResult::NoAction();
             const auto* src = info->Asset();

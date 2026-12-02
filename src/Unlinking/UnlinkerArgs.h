@@ -72,5 +72,5 @@ public:
      * \return An output path for the zone based on the user input.
      */
     std::string GetOutputFolderPathForZone(const Zone& zone) const;
-    std::string GetOutputFolderPathForZoneName(const std::string& zoneName) const;
+    std::string GetOutputFolderPathForZoneName(const std::string& zoneName, const std::string& gameShortName) const;
 };

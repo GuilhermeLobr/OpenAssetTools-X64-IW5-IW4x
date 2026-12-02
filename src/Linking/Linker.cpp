@@ -251,7 +251,7 @@ namespace
         }
 
         // MW3 x64 fork: picks the output format. Order: --x86/--x64, then the MW3 zones given with -l,
-        // then the marker the Unlinker writes in the dump (zone_raw/<project>/_oat_origem.txt), then x64.
+        // then the marker the Unlinker writes in the dump (<dump>/_oat_origem.txt), then x64.
         std::optional<bool> ShouldBuildX86() const
         {
             namespace za = IW5::zone_arch;
@@ -298,10 +298,10 @@ namespace
                 std::string targetName;
                 if (!GetProjectAndTargetFromProjectSpecifier(projectSpecifier, projectName, targetName))
                     continue;
-                // zone_raw in the base folder first, then the Unlinker's own output folder (zone_dump/zone_raw)
+                // zone_raw in the base folder first, then the Unlinker's own output folder (zone_dump/iw5/<zone>)
                 std::ifstream marker(base / "zone_raw" / projectName / za::DUMP_MARKER_FILE_NAME);
                 if (!marker.is_open())
-                    marker.open(base / "zone_dump" / "zone_raw" / projectName / za::DUMP_MARKER_FILE_NAME);
+                    marker.open(base / "zone_dump" / "iw5" / projectName / za::DUMP_MARKER_FILE_NAME);
                 std::string origin;
                 if (marker >> origin)
                 {

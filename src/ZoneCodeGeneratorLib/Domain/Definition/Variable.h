@@ -11,6 +11,7 @@ public:
     Variable(std::string name, std::unique_ptr<TypeDeclaration> typeDeclaration);
 
     [[nodiscard]] unsigned GetAlignment() const;
+    [[nodiscard]] unsigned GetBlockAlignment() const;
     [[nodiscard]] bool GetForceAlignment() const;
 
     std::string m_name;

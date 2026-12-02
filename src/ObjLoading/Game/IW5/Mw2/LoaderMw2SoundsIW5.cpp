@@ -4,7 +4,7 @@
 #include "Asset/AssetRegistration.h"
 #include "Game/IW4/IW4.h"
 #include "Game/IW5/IW5.h"
-#include "Pool/GlobalAssetPool.h"
+#include "Mw2GlobalPoolsIW5.h"
 #include "Utils/Logging/Log.h"
 
 #include <cstring>
@@ -35,7 +35,7 @@ namespace
 
     template<typename T> XAssetInfo<T>* FindMw2(const std::string& name)
     {
-        auto* info = GlobalAssetPool<T>::GetAssetByName(name);
+        auto* info = IW5::mw2::GetGlobalAsset<T>(name);
         if (!info || info->IsReference())
             return nullptr;
         return info;
@@ -258,13 +258,13 @@ namespace
                     if (ls && ls->name)
                     {
                         const auto lsName = CleanName(ls->name);
-                        const auto* mw3 = GlobalAssetPool<IW5::LoadedSound>::GetAssetByName(lsName);
+                        const auto* mw3 = IW5::mw2::GetGlobalAsset<IW5::LoadedSound>(lsName);
                         XAssetInfo<IW5::LoadedSound>* loaded;
                         if ((!mw3 || mw3->IsReference()) && !FindMw2<IW4::LoadedSound>(lsName) && ls->sound.data)
                             loaded = context.AddAsset<IW5::AssetLoadedSound>(lsName, ConvertLoadedSound(*ls, lsName, m_memory));
                         else
                         {
-                            const auto* anyMw3 = GlobalAssetPool<IW5::LoadedSound>::GetAssetByName(lsName);
+                            const auto* anyMw3 = IW5::mw2::GetGlobalAsset<IW5::LoadedSound>(lsName);
                             loaded = (anyMw3 && !anyMw3->IsReference()) || FindMw2<IW4::LoadedSound>(lsName) ? context.LoadDependency<IW5::AssetLoadedSound>(lsName) : nullptr;
                         }
                         if (!loaded)

@@ -3,7 +3,7 @@
 #include "Asset/AssetRegistration.h"
 #include "Game/IW4/IW4.h"
 #include "Game/IW5/IW5.h"
-#include "Pool/GlobalAssetPool.h"
+#include "Mw2GlobalPoolsIW5.h"
 #include "Utils/Logging/Log.h"
 
 #include <cstddef>
@@ -29,7 +29,7 @@ namespace
 
     template<typename T> XAssetInfo<T>* FindMw2(const std::string& name)
     {
-        auto* info = GlobalAssetPool<T>::GetAssetByName(name);
+        auto* info = IW5::mw2::GetGlobalAsset<T>(name);
         if (!info || info->IsReference())
             return nullptr;
         return info;

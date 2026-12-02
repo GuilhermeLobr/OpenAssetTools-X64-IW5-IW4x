@@ -28,15 +28,17 @@ namespace
 
         if (hasPointerModifier)
         {
+            declaration->m_alignment = GetPointerSizeForWordSize(repository->GetWordSize());
             // MW3 x64 fork: the x64 game allocates zone data with the alignments of the original x86 build
             // (pointer alignment 4) while the pointers themselves are 8 bytes. See sp_intro.ff virtual block size.
-            declaration->m_alignment = repository->GetWordSize() == WordSize::BITS_64 ? 4u : GetPointerSizeForWordSize(repository->GetWordSize());
+            declaration->m_block_alignment = repository->GetWordSize() == WordSize::BITS_64 ? 4u : declaration->m_alignment;
         }
         else
         {
             if (!CalculateFieldsIfNecessary(repository, declaration->m_type))
                 return false;
             declaration->m_alignment = declaration->m_type->GetAlignment();
+            declaration->m_block_alignment = declaration->m_type->GetBlockAlignment();
             if (declaration->m_type->GetForceAlignment())
                 declaration->m_flags |= TypeDeclaration::FLAG_ALIGNMENT_FORCED;
         }
@@ -46,17 +48,34 @@ namespace
 
     bool CalculateAlign(IDataRepository* repository, DefinitionWithMembers* definition)
     {
+        // MW3 x64 fork: like the compiler, #pragma pack also limits the alignment of the struct itself (not only the
+        // offsets of its members). MSSChannelMap is packed to 4 on MW3 x64.
+        auto naturalAlignment = 0u;
+        auto naturalBlockAlignment = 0u;
+        for (const auto& member : definition->m_members)
+        {
+            if (!CalculateFields(repository, member->m_type_declaration.get()))
+                return false;
+
+            const auto forced = member->GetForceAlignment();
+            naturalAlignment = std::max(forced ? member->GetAlignment() : std::min(member->GetAlignment(), definition->m_pack), naturalAlignment);
+            naturalBlockAlignment =
+                std::max(forced ? member->GetBlockAlignment() : std::min(member->GetBlockAlignment(), definition->m_pack), naturalBlockAlignment);
+        }
+
         if (!definition->GetForceAlignment())
         {
-            definition->m_alignment = 0;
-            for (const auto& member : definition->m_members)
-            {
-                if (!CalculateFields(repository, member->m_type_declaration.get()))
-                    return false;
-
-                const auto memberAlignment = member->GetAlignment();
-                definition->m_alignment = std::max(memberAlignment, definition->m_alignment);
-            }
+            definition->m_alignment = naturalAlignment;
+            definition->m_block_alignment = naturalBlockAlignment;
+        }
+        else
+        {
+            definition->m_block_alignment = definition->m_alignment;
+            // MW3 x64 fork: a forced alignment cannot lower the alignment of the struct layout, as with the compiler.
+            // The x86-only alignments (type_align32) are below the natural alignment of MW3 x64 structs with pointers
+            // and only keep applying to their allocation in the zone blocks.
+            if (repository->GetWordSize() == WordSize::BITS_64)
+                definition->m_alignment = std::max(definition->m_alignment, naturalAlignment);
         }
 
         return true;

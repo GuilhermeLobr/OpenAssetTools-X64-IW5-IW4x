@@ -275,3 +275,16 @@ unsigned DeclarationModifierComputations::GetAlignment() const
                ? m_information->m_member->GetAlignment()
                : m_information->m_member->m_type_declaration->m_type->GetAlignment();
 }
+
+unsigned DeclarationModifierComputations::GetBlockAlignment() const
+{
+    const auto following = GetFollowingDeclarationModifiers();
+
+    return std::ranges::any_of(following,
+                               [](const DeclarationModifier* modifier)
+                               {
+                                   return modifier->GetType() == DeclarationModifierType::POINTER;
+                               })
+               ? m_information->m_member->GetBlockAlignment()
+               : m_information->m_member->m_type_declaration->m_type->GetBlockAlignment();
+}

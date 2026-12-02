@@ -13,7 +13,7 @@
 #include "SearchPath/IWD.h"
 #include "Game/IW4/IW4.h"
 #include "Game/IW5/IW5.h"
-#include "Pool/GlobalAssetPool.h"
+#include "Mw2GlobalPoolsIW5.h"
 #include "TechniqueMapIW4ToIW5.h"
 #include "Utils/Logging/Log.h"
 
@@ -62,7 +62,7 @@ namespace
         return iwds;
     }
 
-    std::unique_ptr<Texture> LoadMw2Iwi(const std::string& imageName)
+    std::unique_ptr<image::Texture> LoadMw2Iwi(const std::string& imageName)
     {
         const auto fileName = image::GetFileNameForAsset(imageName, ".iwi");
         for (const auto& iwd : Mw2Iwds())
@@ -73,7 +73,11 @@ namespace
             std::string data(static_cast<size_t>(file.m_length), '\0');
             file.m_stream->read(data.data(), file.m_length);
             std::istringstream ss(data);
-            return iwi::LoadIwi(ss);
+            // OAT v0.34: image::LoadIwi returns the texture with the iwi version and metadata
+            auto result = image::LoadIwi(ss);
+            if (!result)
+                return nullptr;
+            return std::move(result->m_texture);
         }
         return nullptr;
     }
@@ -90,7 +94,7 @@ namespace
     // Finds the MW2 asset with this name in the zones loaded with -l. References (",name") are ignored.
     template<typename T> const T* FindMw2Asset(const std::string& name)
     {
-        const auto* info = GlobalAssetPool<T>::GetAssetByName(name);
+        const auto* info = IW5::mw2::GetGlobalAsset<T>(name);
         if (!info || info->IsReference())
             return nullptr;
         return info->Asset();
@@ -105,8 +109,8 @@ namespace
     {
         if (!name.empty() && name[0] == '$')
         {
-            const auto* mw3 = GlobalAssetPool<IW5::GfxImage>::GetAssetByName(name);
-            const auto* mw2 = GlobalAssetPool<IW4::GfxImage>::GetAssetByName(name);
+            const auto* mw3 = IW5::mw2::GetGlobalAsset<IW5::GfxImage>(name);
+            const auto* mw2 = IW5::mw2::GetGlobalAsset<IW4::GfxImage>(name);
             if ((!mw3 || mw3->IsReference()) && (!mw2 || mw2->IsReference()))
                 return static_cast<XAssetInfo<IW5::GfxImage>*>(context.LoadAsReference(IW5::AssetImage::EnumEntry, name));
         }
@@ -117,7 +121,7 @@ namespace
     {
         const auto isComplete = [](const std::string& n)
         {
-            const auto* info = GlobalAssetPool<IW5::MaterialTechniqueSet>::GetAssetByName(n);
+            const auto* info = IW5::mw2::GetGlobalAsset<IW5::MaterialTechniqueSet>(n);
             return info && !info->IsReference();
         };
         if (isComplete(mw2Name))
@@ -232,9 +236,9 @@ namespace
             auto* ld = reinterpret_cast<IW5::GfxImageLoadDef*>(buffer);
             ld->levelCount = 1;
             ld->flags = 2;
-            if (texture->GetTextureType() == TextureType::T_CUBE)
+            if (texture->GetTextureType() == image::TextureType::T_CUBE)
                 ld->flags |= 0x10000;
-            else if (texture->GetTextureType() == TextureType::T_3D)
+            else if (texture->GetTextureType() == image::TextureType::T_3D)
                 ld->flags |= 0x20000;
             ld->format = static_cast<int>(texture->GetFormat()->GetD3DFormat());
             ld->resourceSize = static_cast<int>(dataSize);
@@ -268,7 +272,7 @@ namespace
 
             auto* set = m_memory.Alloc<IW5::MaterialTechniqueSet>();
             set->name = m_memory.Dup(assetName.c_str());
-            set->worldVertFormat = src->worldVertFormat;
+            set->worldVertFormat = static_cast<IW5::MaterialWorldVertexFormat>(src->worldVertFormat); // same values in MW2 and MW3
             AssetRegistration<IW5::AssetTechniqueSet> registration(assetName, set);
 
             for (auto i = 0u; i < IW5::mw2::IW4_TECHNIQUE_COUNT; i++)

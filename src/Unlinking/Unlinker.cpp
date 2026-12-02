@@ -313,7 +313,7 @@ namespace
             if (m_args.m_task == UnlinkerArgs::ProcessingTask::DUMP && !m_args.m_skip_gsc_decompile)
             {
                 const auto zoneName = fs::path(zonePath).stem().string();
-                const fs::path outputFolder(m_args.GetOutputFolderPathForZoneName(zoneName));
+                const fs::path outputFolder(m_args.GetOutputFolderPathForZoneName(zoneName, kind == IW5::zone_arch::FastFileKind::MW2 ? "iw4" : "iw5"));
                 if (fs::is_directory(outputFolder))
                     WriteOriginMarker(outputFolder, kind == IW5::zone_arch::FastFileKind::UNKNOWN ? IW5::zone_arch::FastFileKind::MW3_X86 : kind);
             }

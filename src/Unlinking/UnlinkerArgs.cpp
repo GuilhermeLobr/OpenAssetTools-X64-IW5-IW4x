@@ -411,9 +411,11 @@ bool UnlinkerArgs::ParseArgs(const int argc, const char** argv, bool& shouldCont
     return true;
 }
 
-std::string UnlinkerArgs::GetOutputFolderPathForZoneName(const std::string& zoneName) const
+std::string UnlinkerArgs::GetOutputFolderPathForZoneName(const std::string& zoneName, const std::string& gameShortName) const
 {
-    return std::regex_replace(m_output_folder, m_zone_pattern, zoneName);
+    // MW3 x64 fork: the folder the bundled 32-bit build dumps a zone to (gameShortName: "iw5" for MW3, "iw4" for MW2)
+    const auto outputPath = std::regex_replace(m_output_folder, m_zone_pattern, zoneName);
+    return std::regex_replace(outputPath, m_game_pattern, gameShortName);
 }
 
 std::string UnlinkerArgs::GetOutputFolderPathForZone(const Zone& zone) const

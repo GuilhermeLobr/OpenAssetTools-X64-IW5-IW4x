@@ -3,7 +3,7 @@
 #include "Asset/AssetRegistration.h"
 #include "Game/IW4/IW4.h"
 #include "Game/IW5/IW5.h"
-#include "Pool/GlobalAssetPool.h"
+#include "Mw2GlobalPoolsIW5.h"
 #include "Utils/Logging/Log.h"
 
 #include <cstring>
@@ -28,7 +28,7 @@ namespace
 
     template<typename T> XAssetInfo<T>* FindMw2(const std::string& name)
     {
-        auto* info = GlobalAssetPool<T>::GetAssetByName(name);
+        auto* info = IW5::mw2::GetGlobalAsset<T>(name);
         if (!info || info->IsReference())
             return nullptr;
         return info;
@@ -196,7 +196,7 @@ namespace
                 {
                     // MW2 zones keep model surfaces inside the model (no xmodelsurfs asset), convert them from the pointer
                     const auto surfsName = CleanName(s.modelSurfs->name);
-                    const auto* existing = GlobalAssetPool<IW5::XModelSurfs>::GetAssetByName(surfsName);
+                    const auto* existing = IW5::mw2::GetGlobalAsset<IW5::XModelSurfs>(surfsName);
                     if ((!existing || existing->IsReference()) && !FindMw2<IW4::XModelSurfs>(surfsName) && s.modelSurfs->surfs)
                     {
                         auto* added = context.AddAsset<IW5::AssetXModelSurfs>(surfsName, ConvertSurfs(*s.modelSurfs, surfsName, m_memory));

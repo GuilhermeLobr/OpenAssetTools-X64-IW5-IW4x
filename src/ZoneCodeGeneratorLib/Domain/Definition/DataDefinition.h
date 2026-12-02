@@ -28,6 +28,13 @@ public:
     [[nodiscard]] virtual unsigned GetAlignment() const = 0;
     [[nodiscard]] virtual bool GetForceAlignment() const = 0;
     [[nodiscard]] virtual unsigned GetSize() const = 0;
+    // MW3 x64 fork: the alignment used when allocating this type in a zone block. It equals GetAlignment() except for
+    // MW3 x64, which lays structs out naturally (8-byte pointers) but allocates them with the alignments of the
+    // original x86 build (pointer alignment 4). See sp_intro.ff virtual block size.
+    [[nodiscard]] virtual unsigned GetBlockAlignment() const
+    {
+        return GetAlignment();
+    }
 
     [[nodiscard]] std::string GetFullName() const;
 
