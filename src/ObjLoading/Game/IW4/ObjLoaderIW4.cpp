@@ -16,6 +16,11 @@
 #include "Game/IW4/Weapon/AccuracyGraphLoaderIW4.h"
 #include "Game/IW4/XAnim/XAnimLoaderIW4.h"
 #include "Game/IW4/XModel/LoaderXModelIW4.h"
+#include "Game/IW5/Mw2/LoaderMw2FxIW5.h"
+#include "Game/IW5/Mw2/LoaderMw2IW5.h"
+#include "Game/IW5/Mw2/LoaderMw2ModelsIW5.h"
+#include "Game/IW5/Mw2/LoaderMw2SoundsIW5.h"
+#include "Game/IW5/Mw2/LoaderMw2WeaponsIW5.h"
 #include "Leaderboard/LoaderLeaderboardIW4.h"
 #include "LightDef/LightDefLoaderIW4.h"
 #include "Localize/LoaderLocalizeIW4.h"
@@ -133,15 +138,20 @@ namespace
         collection.AddAssetCreator(phys_preset::CreateGdtLoaderIW4(memory, gdt, zone));
         // collection.AddAssetCreator(std::make_unique<AssetLoaderPhysCollMap>(memory));
         collection.AddAssetCreator(xanim::CreateLoaderIW4(memory, searchPath, zone));
+        IW5::mw2::ConfigureMw3ToMw2AnimConverter(collection, zone, memory);
         collection.AddAssetCreator(xmodel::CreateLoaderIW4(memory, searchPath, zone));
+        IW5::mw2::ConfigureMw3ToMw2ModelConverters(collection, zone, memory);
         collection.AddAssetCreator(material::CreateLoaderIW4(memory, searchPath));
         collection.AddAssetCreator(techset::CreateVertexShaderLoaderIW4(memory, searchPath));
         collection.AddAssetCreator(techset::CreatePixelShaderLoaderIW4(memory, searchPath));
         // collection.AddAssetCreator(std::make_unique<AssetLoaderTechset>(memory));
         collection.AddAssetCreator(image::CreateLoaderEmbeddedIW4(memory, searchPath));
         collection.AddAssetCreator(image::CreateLoaderExternalIW4(memory, searchPath));
+        IW5::mw2::ConfigureMw3ToMw2MaterialConverters(collection, memory);
         // collection.AddAssetCreator(std::make_unique<AssetLoaderSound>(memory));
         collection.AddAssetCreator(sound_curve::CreateLoaderIW4(memory, searchPath));
+        IW5::mw2::ConfigureMw3ToMw2SoundConverters(collection, memory);
+        IW5::mw2::ConfigureMw3ToMw2FxConverters(collection, memory);
         // collection.AddAssetCreator(std::make_unique<AssetLoaderLoadedSound>(memory));
         // collection.AddAssetCreator(std::make_unique<AssetLoaderClipMap>(memory));
         // collection.AddAssetCreator(std::make_unique<AssetLoaderComWorld>(memory));
@@ -157,6 +167,7 @@ namespace
         collection.AddAssetCreator(localize::CreateLoaderIW4(memory, searchPath, zone));
         collection.AddAssetCreator(weapon::CreateRawLoaderIW4(memory, searchPath, zone));
         collection.AddAssetCreator(weapon::CreateGdtLoaderIW4(memory, searchPath, gdt, zone));
+        IW5::mw2::ConfigureMw3ToMw2WeaponConverters(collection, zone, memory);
         // collection.AddAssetCreator(std::make_unique<AssetLoaderFx>(memory));
         // collection.AddAssetCreator(std::make_unique<AssetLoaderImpactFx>(memory));
         collection.AddAssetCreator(raw_file::CreateLoaderIW4(memory, searchPath));

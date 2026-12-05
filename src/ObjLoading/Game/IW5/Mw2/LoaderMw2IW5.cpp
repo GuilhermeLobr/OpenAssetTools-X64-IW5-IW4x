@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <bit>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -484,5 +485,200 @@ namespace IW5::mw2
         collection.AddAssetCreator(std::make_unique<CopyConverter<IW5::AssetVertexShader, IW4::MaterialVertexShader>>(memory));
         collection.AddAssetCreator(std::make_unique<CopyConverter<IW5::AssetPixelShader, IW4::MaterialPixelShader>>(memory));
         collection.AddAssetCreator(std::make_unique<CopyConverter<IW5::AssetVertexDecl, IW4::MaterialVertexDeclaration>>(memory));
+    }
+} // namespace IW5::mw2
+
+// ---------------------------------------------------------------------------------------------- MW3 -> MW2
+namespace
+{
+    class ImageToMw2 final : public AssetCreator<IW4::AssetImage>
+    {
+    public:
+        explicit ImageToMw2(MemoryManager& memory)
+            : m_memory(memory)
+        {
+        }
+
+        AssetCreationResult CreateAsset(const std::string& assetName, AssetCreationContext& context) override
+        {
+            const auto* info = IW5::mw2::GetGlobalAsset<IW5::GfxImage>(assetName);
+            if (!info || info->IsReference())
+                return AssetCreationResult::NoAction();
+            const auto* src = info->Asset();
+
+            auto* img = m_memory.Alloc<IW4::GfxImage>();
+            img->name = m_memory.Dup(assetName.c_str());
+            img->mapType = static_cast<unsigned char>(src->mapType);
+            img->semantic = static_cast<unsigned char>(src->semantic);
+            img->category = static_cast<unsigned char>(src->category);
+            img->picmip.platform[0] = src->picmip.platform[0];
+            img->picmip.platform[1] = src->picmip.platform[1];
+            img->noPicmip = src->noPicmip;
+            img->track = src->track;
+            img->cardMemory.platform[0] = src->cardMemory.platform[0];
+            img->cardMemory.platform[1] = src->cardMemory.platform[1];
+            img->width = src->width;
+            img->height = src->height;
+            img->depth = src->depth;
+
+            const auto* ld = src->texture.loadDef;
+            const auto dataSize = static_cast<size_t>(ld && ld->resourceSize > 0 ? ld->resourceSize : 0);
+            if (dataSize)
+            {
+                // pixels inside the MW3 zone
+                const auto total = offsetof(IW4::GfxImageLoadDef, data) + dataSize;
+                auto* buffer = static_cast<char*>(m_memory.AllocRaw(total < sizeof(IW4::GfxImageLoadDef) ? sizeof(IW4::GfxImageLoadDef) : total));
+                std::memcpy(buffer, ld, total);
+                img->texture.loadDef = reinterpret_cast<IW4::GfxImageLoadDef*>(buffer);
+            }
+            else
+            {
+                // pixels in main/*.iwd; both games use iwi version 8, so the file is copied as it is
+                img->texture.loadDef = m_memory.Alloc<IW4::GfxImageLoadDef>();
+                img->delayLoadPixels = true;
+                if (!assetName.empty() && assetName[0] != '$')
+                    IW5::mw2::AddMw3StreamedSoundFile(image::GetFileNameForAsset(assetName, ".iwi"));
+            }
+
+            return AssetCreationResult::Success(context.AddAsset<IW4::AssetImage>(assetName, img));
+        }
+
+    private:
+        MemoryManager& m_memory;
+    };
+
+    class MaterialToMw2 final : public AssetCreator<IW4::AssetMaterial>
+    {
+    public:
+        explicit MaterialToMw2(MemoryManager& memory)
+            : m_memory(memory)
+        {
+        }
+
+        AssetCreationResult CreateAsset(const std::string& assetName, AssetCreationContext& context) override
+        {
+            const auto* info = IW5::mw2::GetGlobalAsset<IW5::Material>(assetName);
+            if (!info || info->IsReference())
+                return AssetCreationResult::NoAction();
+            const auto* src = info->Asset();
+
+            auto* mat = m_memory.Alloc<IW4::Material>();
+            AssetRegistration<IW4::AssetMaterial> registration(assetName, mat);
+
+            mat->info.name = m_memory.Dup(assetName.c_str());
+            mat->info.gameFlags = src->info.gameFlags;
+            mat->info.sortKey = src->info.sortKey;
+            mat->info.textureAtlasRowCount = src->info.textureAtlasRowCount;
+            mat->info.textureAtlasColumnCount = src->info.textureAtlasColumnCount;
+            mat->info.drawSurf.packed = 0;
+            mat->info.surfaceTypeBits = src->info.surfaceTypeBits;
+
+            for (auto i = 0u; i < IW5::mw2::IW4_TECHNIQUE_COUNT; i++)
+                mat->stateBitsEntry[i] = src->stateBitsEntry[IW5::mw2::Iw4ToIw5TechniqueIndex(i)];
+
+            mat->textureCount = src->textureCount;
+            mat->constantCount = src->constantCount;
+            mat->stateBitsCount = src->stateBitsCount;
+            mat->stateFlags = src->stateFlags;
+            mat->cameraRegion = src->cameraRegion;
+
+            if (src->techniqueSet && src->techniqueSet->name)
+            {
+                // always a MW2 technique set: MW2 shaders. MW3 renamed many of them with a "_sat" suffix.
+                auto name = AssetName(src->techniqueSet->name);
+                const auto exists = [](const std::string& n)
+                {
+                    const auto* t = IW5::mw2::GetGlobalAsset<IW4::MaterialTechniqueSet>(n);
+                    return t && !t->IsReference();
+                };
+                // MW3 variants that MW2 lacks: drop the fewest parts of the name that lead to an existing MW2 set.
+                // "_sat" alone is only a rename; the others lose that visual feature and are reported.
+                if (!exists(name))
+                {
+                    static constexpr const char* PARTS[]{"_sat", "_falloff", "heat_", "_nofog", "_ua"};
+                    auto found = false;
+                    for (auto count = 1; count <= 5 && !found; count++)
+                        for (auto mask = 1; mask < 32 && !found; mask++)
+                        {
+                            if (std::popcount(static_cast<unsigned>(mask)) != count)
+                                continue;
+                            auto candidate = name;
+                            for (auto part = 0; part < 5; part++)
+                                if (mask & (1 << part))
+                                    if (const auto pos = candidate.find(PARTS[part]); pos != std::string::npos)
+                                        candidate.erase(pos, std::strlen(PARTS[part]));
+                            if (candidate == name || !exists(candidate))
+                                continue;
+                            if (mask != 1)
+                                con::warn("Material \"{}\": MW2 has no \"{}\", using \"{}\"", assetName, name, candidate);
+                            name = candidate;
+                            found = true;
+                        }
+                }
+                if (!exists(name))
+                {
+                    con::error("Material \"{}\": MW2 has no technique set \"{}\" in the zones given with -l", assetName, name);
+                    return AssetCreationResult::Failure();
+                }
+                auto* techset = context.LoadDependency<IW4::AssetTechniqueSet>(name);
+                if (!techset)
+                    return AssetCreationResult::Failure();
+                registration.AddDependency(techset);
+                mat->techniqueSet = techset->Asset();
+            }
+
+            if (src->textureTable && src->textureCount)
+            {
+                mat->textureTable = m_memory.Alloc<IW4::MaterialTextureDef>(src->textureCount);
+                for (auto t = 0u; t < src->textureCount; t++)
+                {
+                    const auto& st = src->textureTable[t];
+                    auto& dt = mat->textureTable[t];
+                    dt.nameHash = st.nameHash;
+                    dt.nameStart = st.nameStart;
+                    dt.nameEnd = st.nameEnd;
+                    std::memcpy(&dt.samplerState, &st.samplerState, sizeof(dt.samplerState));
+                    dt.semantic = st.semantic;
+                    if (st.semantic == IW4::TS_WATER_MAP)
+                    {
+                        con::error("Material \"{}\": water materials are not converted from MW3", assetName);
+                        return AssetCreationResult::Failure();
+                    }
+                    if (st.u.image && st.u.image->name)
+                    {
+                        auto* image = context.LoadDependency<IW4::AssetImage>(AssetName(st.u.image->name));
+                        if (!image)
+                            return AssetCreationResult::Failure();
+                        registration.AddDependency(image);
+                        dt.u.image = image->Asset();
+                    }
+                }
+            }
+
+            if (src->constantTable && src->constantCount)
+            {
+                mat->constantTable = m_memory.Alloc<IW4::MaterialConstantDef>(src->constantCount);
+                std::memcpy(mat->constantTable, src->constantTable, sizeof(IW4::MaterialConstantDef) * src->constantCount);
+            }
+            if (src->stateBitsTable && src->stateBitsCount)
+            {
+                mat->stateBitsTable = m_memory.Alloc<IW4::GfxStateBits>(src->stateBitsCount);
+                std::memcpy(mat->stateBitsTable, src->stateBitsTable, sizeof(IW4::GfxStateBits) * src->stateBitsCount);
+            }
+
+            return AssetCreationResult::Success(context.AddAsset(std::move(registration)));
+        }
+
+    private:
+        MemoryManager& m_memory;
+    };
+} // namespace
+
+namespace IW5::mw2
+{
+    void ConfigureMw3ToMw2MaterialConverters(AssetCreatorCollection& collection, MemoryManager& memory)
+    {
+        collection.AddAssetCreator(std::make_unique<ImageToMw2>(memory));
+        collection.AddAssetCreator(std::make_unique<MaterialToMw2>(memory));
     }
 } // namespace IW5::mw2

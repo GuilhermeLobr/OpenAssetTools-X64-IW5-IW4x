@@ -15,4 +15,7 @@ namespace IW5::mw2
     // The Linker registers the "main" folder of every MW2 install whose zones are given with -l. MW2 keeps most
     // texture pixels in main/*.iwd (images/<name>.iwi); they are embedded in the MW3 zone.
     void AddMw2MainFolder(const std::string& folder);
+
+    // MW3 -> MW2 material and image converters, used when building an IW4 zone with MW3 zones given with -l.
+    void ConfigureMw3ToMw2MaterialConverters(AssetCreatorCollection& collection, MemoryManager& memory);
 } // namespace IW5::mw2

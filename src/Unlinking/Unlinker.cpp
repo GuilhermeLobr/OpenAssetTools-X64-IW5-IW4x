@@ -147,6 +147,48 @@ namespace
             return true;
         }
 
+        // MW3 x64 fork: if the Linker stored the user's .zone in the fastfile, it becomes the dumped .zone (comments and order
+        // kept) and the generated list of every asset is kept next to it as <zone>_all_assets.zone
+        static void RestoreOriginalZoneDefinition(const Zone& zone, const fs::path& outputFolder)
+        {
+            std::error_code ec;
+            const auto storedFolder = outputFolder / "oat_zone_source";
+            fs::path stored = storedFolder / std::format("{}.zone", zone.m_name);
+            if (!fs::is_regular_file(stored, ec))
+            {
+                // the fastfile may have been renamed after it was built
+                stored.clear();
+                for (const auto& entry : fs::directory_iterator(storedFolder, ec))
+                    stored = entry.path();
+                if (stored.empty())
+                    return;
+            }
+
+            const auto sourceFolder = outputFolder / "zone_source";
+            const auto zoneFile = sourceFolder / std::format("{}.zone", zone.m_name);
+            const auto allAssetsFile = sourceFolder / std::format("{}_all_assets.zone", zone.m_name);
+
+            std::ifstream generated(zoneFile, std::ios::binary);
+            std::string line;
+            std::string filtered;
+            while (std::getline(generated, line))
+            {
+                if (line.find(",oat_zone_source/") == std::string::npos)
+                    filtered.append(line).append("\n");
+            }
+            generated.close();
+            std::ofstream(allAssetsFile, std::ios::binary) << filtered;
+
+            fs::copy_file(stored, zoneFile, fs::copy_options::overwrite_existing, ec);
+            if (ec)
+            {
+                con::error("Could not restore the original .zone of \"{}\": {}", zone.m_name, ec.message());
+                return;
+            }
+            fs::remove_all(storedFolder, ec);
+            con::info("Restored the original .zone of \"{}\" (every asset is listed in {})", zone.m_name, allAssetsFile.filename().string());
+        }
+
         static bool OpenGdtFile(const Zone& zone, const fs::path& outputFolder, std::ofstream& stream)
         {
             auto gdtFilePath(outputFolder);
@@ -272,6 +314,8 @@ namespace
                     con::error("Dumping zone failed!");
                     return false;
                 }
+
+                RestoreOriginalZoneDefinition(zone, outputFolderPath);
 
                 // MW3 x64 fork: also write decompiled .gsc files to <dump>/decompiled/<zone>, and tell the Linker
                 // which MW3 build the dump came from

@@ -6,7 +6,11 @@
 #include "Mw2GlobalPoolsIW5.h"
 #include "Utils/Logging/Log.h"
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
+#include <set>
+#include <vector>
 #include <string>
 #include <type_traits>
 
@@ -336,10 +340,566 @@ namespace
     };
 } // namespace
 
+// MW3 -> MW2 conversion of weapons (used when building an IW4 zone with MW3 zones given with -l). MW2 has no
+// attachments, akimbo timers, per attachment overrides or blast anims: those are dropped, with a warning when the
+// weapon uses them. Only the base weapon (its own models, anims, sounds and effects) is converted.
+namespace
+{
+    class HelperToIw4
+    {
+    public:
+        HelperToIw4(MemoryManager& memory, Zone& zone, const Zone& from, AssetCreationContext& context, GenericAssetRegistration& registration)
+            : m_memory(memory),
+              m_zone(zone),
+              m_from(from),
+              m_context(context),
+              m_registration(registration)
+        {
+        }
+
+        const char* Str(const char* s) const
+        {
+            return s ? m_memory.Dup(s) : nullptr;
+        }
+
+        IW4::Material* Material(const IW5::Material* m)
+        {
+            return m && m->info.name ? Dep<IW4::AssetMaterial>(m->info.name) : nullptr;
+        }
+
+        IW4::FxEffectDef* Fx(const IW5::FxEffectDef* fx)
+        {
+            return fx && fx->name ? Dep<IW4::AssetFx>(fx->name) : nullptr;
+        }
+
+        IW4::XModel* Model(const IW5::XModel* m)
+        {
+            return m && m->name ? Dep<IW4::AssetXModel>(m->name) : nullptr;
+        }
+
+        IW4::TracerDef* Tracer(const IW5::TracerDef* t)
+        {
+            return t && t->name ? Dep<IW4::AssetTracer>(t->name) : nullptr;
+        }
+
+        IW4::PhysCollmap* Collmap(const IW5::PhysCollmap* c)
+        {
+            return c && c->name ? Dep<IW4::AssetPhysCollMap>(c->name) : nullptr;
+        }
+
+        IW4::SndAliasCustom Sound(const IW5::SndAliasCustom& s)
+        {
+            IW4::SndAliasCustom out{};
+            if (s.sound && s.sound->aliasName)
+            {
+                const std::string name = CleanName(s.sound->aliasName);
+                out.sound = Dep<IW4::AssetSound>((HasMw3Sound(name) ? "mw3_" + name : name).c_str());
+            }
+            return out;
+        }
+
+        uint16_t Intern(const std::string& text) const
+        {
+            const auto result = m_zone.m_script_strings.AddOrGetScriptString(text);
+            m_registration.AddScriptString(result);
+            return static_cast<uint16_t>(result);
+        }
+
+        static bool HasMw3Sound(const std::string& name)
+        {
+            const auto* info = IW5::mw2::GetGlobalAsset<IW5::snd_alias_list_t>(name);
+            return info && !info->IsReference();
+        }
+
+        // Value of a sound notetrack (reload foley etc.): only a name, so the sound is added as a dependency
+        uint16_t NoteSound(const IW5::ScriptString value)
+        {
+            const auto text = m_from.m_script_strings.Value(value);
+            const std::string name = text;
+            if (name.empty() || !HasMw3Sound(name))
+                return Remap(value);
+            const auto renamed = "mw3_" + name;
+            Dep<IW4::AssetSound>(renamed.c_str());
+            const auto result = m_zone.m_script_strings.AddOrGetScriptString(renamed);
+            m_registration.AddScriptString(result);
+            return static_cast<uint16_t>(result);
+        }
+
+        // IW4 weapons only name their anims: the anims themselves must be added to the zone as dependencies
+        const char* Anim(const char* name)
+        {
+            if (!name)
+                return nullptr;
+            if (name[0])
+                Dep<IW4::AssetXAnim>(name);
+            return m_memory.Dup(name);
+        }
+
+        uint16_t Remap(const IW5::ScriptString value) const
+        {
+            const auto result = m_zone.m_script_strings.AddOrGetScriptString(m_from.m_script_strings.Value(value));
+            m_registration.AddScriptString(result);
+            return static_cast<uint16_t>(result);
+        }
+
+    private:
+        template<typename Asset> typename Asset::Type* Dep(const char* name)
+        {
+            auto* info = m_context.LoadDependency<Asset>(CleanName(name));
+            if (!info)
+            {
+                con::warn("Weapon dependency \"{}\" not found, left empty", CleanName(name));
+                return nullptr;
+            }
+            m_registration.AddDependency(info);
+            return info->Asset();
+        }
+
+        MemoryManager& m_memory;
+        Zone& m_zone;
+        const Zone& m_from;
+        AssetCreationContext& m_context;
+        GenericAssetRegistration& m_registration;
+    };
+
+#include "WeaponDefCommonFieldsToIW4.generated.h"
+
+    class Mw3WeaponConverter final : public AssetCreator<IW4::AssetWeapon>
+    {
+    public:
+        Mw3WeaponConverter(MemoryManager& memory, Zone& zone)
+            : m_memory(memory),
+              m_zone(zone)
+        {
+        }
+
+        AssetCreationResult CreateAsset(const std::string& assetName, AssetCreationContext& context) override
+        {
+            // "<base>__<attachment>[__<attachment>...]" is a new weapon: the base weapon showing only those attachments
+            const auto split = assetName.find("__");
+            const auto baseName = assetName.substr(0, split);
+            const auto* info = IW5::mw2::GetGlobalAsset<IW5::WeaponCompleteDef>(baseName);
+            if (!info || info->IsReference())
+                return AssetCreationResult::NoAction();
+            const auto* src = info->Asset();
+
+            auto* w = m_memory.Alloc<IW4::WeaponCompleteDef>();
+            AssetRegistration<IW4::AssetWeapon> registration(assetName, w);
+            HelperToIw4 h(m_memory, m_zone, *info->m_zone, context, registration);
+
+            if (HasAny(src->scopes, 6) || HasAny(src->underBarrels, 3) || HasAny(src->others, 4))
+                con::warn("Weapon \"{}\": MW2 has no attachments, only the base weapon is converted", assetName);
+
+            w->szInternalName = m_memory.Dup(assetName.c_str());
+            w->szDisplayName = h.Str(src->szDisplayName);
+            if (src->hideTags)
+            {
+                w->hideTags = m_memory.Alloc<uint16_t>(32);
+                for (auto i = 0; i < 32; i++)
+                    w->hideTags[i] = h.Remap(src->hideTags[i]);
+            }
+            if (split != std::string::npos && !ApplyVariant(assetName, assetName.substr(split), *info, *w, h))
+                return AssetCreationResult::Failure();
+            w->szXAnims = ConvertAnims(src->szXAnims, h);
+            w->fAdsZoomFov = src->fAdsZoomFov;
+            w->iAdsTransInTime = src->iAdsTransInTime;
+            w->iAdsTransOutTime = src->iAdsTransOutTime;
+            w->iClipSize = src->iClipSize;
+            w->iFireTime = src->iFireTime;
+            w->penetrateMultiplier = src->penetrateMultiplier;
+            w->fAdsViewKickCenterSpeed = src->fAdsViewKickCenterSpeed;
+            w->fHipViewKickCenterSpeed = src->fHipViewKickCenterSpeed;
+            w->iAltRaiseTime = src->iAltRaiseTime;
+            w->fireAnimLength = src->fireAnimLength;
+            w->iFirstRaiseTime = src->iFirstRaiseTime;
+            w->ammoDropStockMax = src->ammoDropStockMax;
+            w->adsDofStart = src->adsDofStart;
+            w->adsDofEnd = src->adsDofEnd;
+            w->aiVsAiAccuracyGraphKnotCount = src->aiVsAiAccuracyGraphKnotCount;
+            w->aiVsPlayerAccuracyGraphKnotCount = src->aiVsPlayerAccuracyGraphKnotCount;
+            w->motionTracker = src->motionTracker;
+            w->enhanced = src->enhanced;
+            w->dpadIconShowsAmmo = src->dpadIconShowsAmmo;
+            w->impactType = static_cast<IW4::ImpactType>(src->impactType);
+            w->dpadIconRatio = static_cast<IW4::weaponIconRatioType_t>(src->dpadIconRatio);
+            w->szAltWeaponName = h.Str(src->szAltWeaponName);
+            w->altWeaponIndex = 0; // resolved by name at runtime
+            w->killIcon = h.Material(src->killIcon);
+            w->dpadIcon = h.Material(src->dpadIcon);
+            w->aiVsAiAccuracyGraphKnots = reinterpret_cast<decltype(w->aiVsAiAccuracyGraphKnots)>(src->aiVsAiAccuracyGraphKnots);
+            w->aiVsPlayerAccuracyGraphKnots = reinterpret_cast<decltype(w->aiVsPlayerAccuracyGraphKnots)>(src->aiVsPlayerAccuracyGraphKnots);
+
+            if (src->weapDef)
+                w->weapDef = ConvertDef(assetName, *src->weapDef, h);
+
+            if (split != std::string::npos && w->weapDef)
+                ApplyEffects(assetName, baseName, assetName.substr(split) + "__", *w, h);
+
+            return AssetCreationResult::Success(context.AddAsset(std::move(registration)));
+        }
+
+    private:
+        static bool HasAny(IW5::WeaponAttachment* const* list, const int count)
+        {
+            for (auto i = 0; list && i < count; i++)
+                if (list[i])
+                    return true;
+            return false;
+        }
+
+        // The campaign view models have every attachment built in, each under its own tag; the weapon hides the unused
+        // ones. This sets the looks; ApplyEffects sets the gameplay.
+        bool ApplyVariant(const std::string& name, const std::string& options, const XAssetInfo<IW5::WeaponCompleteDef>& info,
+                          IW4::WeaponCompleteDef& w, HelperToIw4& h)
+        {
+            static constexpr const char* ATTACHMENTS[]{"acog_2", "eotech", "red_dot", "hamr_hybrid", "magnifier", "thermal_scope",
+                                                       "silencer", "heartbeat", "gp25", "m320", "shotgun"};
+            const auto& src = *info.Asset();
+            const auto& strings = info.m_zone->m_script_strings;
+            std::set<std::string> wanted;
+            for (size_t pos = 0; pos < options.size();)
+            {
+                pos += 2; // "__"
+                const auto end = std::min(options.find("__", pos), options.size());
+                const auto option = options.substr(pos, end - pos);
+                if (std::ranges::find(ATTACHMENTS, option) == std::end(ATTACHMENTS))
+                {
+                    con::error("Weapon \"{}\": unknown attachment \"{}\" (acog_2, eotech, red_dot, hamr_hybrid, magnifier, thermal_scope, "
+                               "silencer, heartbeat, gp25, m320, shotgun)",
+                               name,
+                               option);
+                    return false;
+                }
+                wanted.emplace(option);
+                pos = end;
+            }
+
+            const auto* model = src.weapDef && src.weapDef->gunXModel ? src.weapDef->gunXModel[0] : nullptr;
+            for (const auto& option : wanted)
+            {
+                auto found = false;
+                for (auto i = 0; model && i < model->numBones; i++)
+                    found = found || std::string(strings.Value(model->boneNames[i])) == "tag_" + option;
+                if (!found)
+                {
+                    con::error("Weapon \"{}\": the view model of the base weapon has no \"tag_{}\". Use a campaign weapon as base "
+                               "(its view model is named *_sp_iw5)",
+                               name,
+                               option);
+                    return false;
+                }
+            }
+
+            std::vector<std::string> hidden;
+            for (auto i = 0; src.hideTags && i < 32; i++)
+            {
+                const std::string tag = strings.Value(src.hideTags[i]);
+                const auto isAttachment = tag.starts_with("tag_") && std::ranges::find(ATTACHMENTS, tag.substr(4)) != std::end(ATTACHMENTS);
+                if (!tag.empty() && !isAttachment)
+                    hidden.emplace_back(tag);
+            }
+            for (const auto* attachment : ATTACHMENTS)
+            {
+                if (!wanted.contains(attachment))
+                    hidden.emplace_back(std::string("tag_") + attachment);
+            }
+
+            w.hideTags = m_memory.Alloc<uint16_t>(32);
+            for (size_t i = 0; i < 32; i++)
+                w.hideTags[i] = h.Intern(i < hidden.size() ? hidden[i] : std::string());
+            return true;
+        }
+
+        struct Wanted
+        {
+            const IW5::WeaponAttachment* att;
+            IW5::WeaponAttachmentCombination slot; // how the donor weapon refers to it in its override lists
+        };
+
+        // The gameplay data of each attachment comes from the MW3 weapon that has them: the multiplayer / survival
+        // version of the same gun (iw5_<gun>_mp), found in the zones given with -l.
+        void ApplyEffects(const std::string& name, const std::string& baseName, const std::string& options, IW4::WeaponCompleteDef& w,
+                          HelperToIw4& h)
+        {
+            static constexpr std::pair<const char*, const char*> NAMES[]{{"acog_2", "acog"},
+                                                                         {"eotech", "eotech"},
+                                                                         {"red_dot", "reflex"},
+                                                                         {"hamr_hybrid", "hamrhybrid"},
+                                                                         {"magnifier", "hybrid"},
+                                                                         {"thermal_scope", "thermal"},
+                                                                         {"silencer", "silencer"},
+                                                                         {"heartbeat", "heartbeat"}};
+            auto gun = baseName.starts_with("iw5_") ? baseName.substr(4) : baseName;
+            gun = gun.substr(0, gun.find('_'));
+            const auto donorName = "iw5_" + gun + "_mp";
+            const auto* info = IW5::mw2::GetGlobalAsset<IW5::WeaponCompleteDef>(donorName);
+            if (!info || info->IsReference())
+            {
+                con::warn("Weapon \"{}\": \"{}\" not loaded (add -l common_survival.ff), the attachments only change the looks", name, donorName);
+                return;
+            }
+            const auto& donor = *info->Asset();
+
+            std::vector<Wanted> wanted;
+            for (const auto& [option, key] : NAMES)
+            {
+                if (options.find("__" + std::string(option) + "__") == std::string::npos)
+                    continue;
+                const std::string k = key;
+                const auto before = wanted.size();
+                const auto search = [&](IW5::WeaponAttachment* const* list, const int count, const int type)
+                {
+                    for (auto i = 0; list && i < count && wanted.size() == before; i++)
+                    {
+                        if (!list[i] || !list[i]->szInternalName)
+                            continue;
+                        const std::string n = list[i]->szInternalName;
+                        if (n != k && n != k + "smg" && n != k + "lmg" && n != k + "02" && n != k + "03")
+                            continue;
+                        IW5::WeaponAttachmentCombination slot{};
+                        if (type == 0)
+                            slot.scope = static_cast<unsigned short>(i + 1);
+                        else if (type == 1)
+                            slot.underBarrel = static_cast<unsigned short>(i + 1);
+                        else
+                            slot.other = static_cast<unsigned short>(1 << i);
+                        wanted.push_back({list[i], slot});
+                    }
+                };
+                search(donor.scopes, 6, 0);
+                search(donor.underBarrels, 3, 1);
+                search(donor.others, 4, 2);
+                if (wanted.size() == before)
+                    con::warn("Weapon \"{}\": \"{}\" has no \"{}\", it only changes the looks", name, donorName, option);
+            }
+            for (const auto* option : {"gp25", "m320", "shotgun"})
+                if (options.find("__" + std::string(option) + "__") != std::string::npos)
+                    con::warn("Weapon \"{}\": \"{}\" only changes the looks (its alternate fire is not converted)", name, option);
+
+            auto& d = *w.weapDef;
+            for (const auto& [att, slot] : wanted)
+            {
+                if (const auto* ads = att->adsSettings)
+                {
+                    if (ads->adsZoomFov > 0)
+                        w.fAdsZoomFov = ads->adsZoomFov;
+                    // times are seconds in the attachment, milliseconds in the weapon
+                    const int in = static_cast<int>(ads->adsTransInTime * 1000.0f + 0.5f);
+                    const int out = static_cast<int>(ads->adsTransOutTime * 1000.0f + 0.5f);
+                    if (in > 0 && w.iAdsTransInTime > 0)
+                    {
+                        d.fOOPosAnimLength[0] *= static_cast<float>(w.iAdsTransInTime) / static_cast<float>(in);
+                        w.iAdsTransInTime = in;
+                    }
+                    if (out > 0 && w.iAdsTransOutTime > 0)
+                    {
+                        d.fOOPosAnimLength[1] *= static_cast<float>(w.iAdsTransOutTime) / static_cast<float>(out);
+                        w.iAdsTransOutTime = out;
+                    }
+                    d.fAdsZoomInFrac = ads->adsZoomInFrac;
+                    d.fAdsZoomOutFrac = ads->adsZoomOutFrac;
+                    d.fAdsBobFactor = ads->adsBobFactor;
+                    d.fAdsViewBobMult = ads->adsViewBobMult;
+                }
+                const auto scale = [](int& value, const float factor)
+                {
+                    if (factor > 0.0f && factor != 1.0f)
+                        value = static_cast<int>(static_cast<float>(value) * factor + 0.5f);
+                };
+                scale(d.damage, att->damageScale);
+                scale(d.playerDamage, att->damageScale);
+                scale(d.minDamage, att->damageScaleMin);
+                scale(d.minPlayerDamage, att->damageScaleMin);
+                if (att->addOns && att->addOns->silenced)
+                    d.silenced = true;
+                con::info("Weapon \"{}\": gameplay of attachment \"{}\" applied", name, att->szInternalName);
+            }
+
+            const auto has = [&wanted](const IW5::WeaponAttachmentCombination c)
+            {
+                return std::ranges::any_of(wanted,
+                                           [c](const Wanted& x)
+                                           {
+                                               return x.slot.fields == c.fields;
+                                           });
+            };
+            // entries for one attachment first, then the ones for a pair (they win)
+            for (const auto pair : {false, true})
+            {
+                const auto matches = [&](const auto& e)
+                {
+                    return (e.attachment2.fields != 0) == pair && has(e.attachment1) && (!pair || has(e.attachment2));
+                };
+                for (auto i = 0u; i < donor.numSoundOverrides; i++)
+                {
+                    const auto& e = donor.soundOverrides[i];
+                    if (!matches(e) || !e.overrideSound.sound)
+                        continue;
+                    if (e.soundType == IW5::SNDTYPE_FIRE)
+                        d.fireSound = h.Sound(e.overrideSound);
+                    else if (e.soundType == IW5::SNDTYPE_PLAYER_FIRE)
+                        d.fireSoundPlayer = h.Sound(e.overrideSound);
+                }
+                for (auto i = 0u; i < donor.numFxOverrides; i++)
+                {
+                    const auto& e = donor.fxOverrides[i];
+                    if (!matches(e) || !e.overrideFx)
+                        continue;
+                    if (e.fxType == IW5::FXTYPE_VIEW_FLASH)
+                        d.viewFlashEffect = h.Fx(e.overrideFx);
+                    else if (e.fxType == IW5::FXTYPE_WORLD_FLASH)
+                        d.worldFlashEffect = h.Fx(e.overrideFx);
+                }
+            }
+        }
+
+        // 0..34 equal, MW3 35..38 are the blast anims, ADS_UP 39 -> 35, ADS_DOWN 40 -> 36
+        template<typename T> const char** ConvertAnims(const T src, HelperToIw4& h)
+        {
+            if (!src)
+                return nullptr;
+            auto* out = m_memory.Alloc<const char*>(IW4::NUM_WEAP_ANIMS);
+            for (auto i = 0; i < IW4::NUM_WEAP_ANIMS; i++)
+                out[i] = h.Anim(src[Iw4ToIw5AnimIndex(i)]);
+            return out;
+        }
+
+        // MW3 maps have up to 24 sound entries, MW2 16: keep the used pairs together and drop only what does not fit
+        void ConvertNoteTracks(const IW5::ScriptString* keys, const IW5::ScriptString* values, const int count, uint16_t*& outKeys,
+                               uint16_t*& outValues, const std::string& weapon, HelperToIw4& h, const bool sounds = false)
+        {
+            if (!keys || !values)
+                return;
+            outKeys = m_memory.Alloc<uint16_t>(16);
+            outValues = m_memory.Alloc<uint16_t>(16);
+            auto used = 0;
+            auto dropped = 0;
+            for (auto i = 0; i < count; i++)
+            {
+                if (!keys[i])
+                    continue;
+                if (used >= 16)
+                {
+                    dropped++;
+                    continue;
+                }
+                outKeys[used] = h.Remap(keys[i]);
+                outValues[used] = sounds ? h.NoteSound(values[i]) : h.Remap(values[i]);
+                used++;
+            }
+            for (; used < 16; used++)
+                outKeys[used] = outValues[used] = h.Remap(0);
+            if (dropped)
+                con::warn("Weapon \"{}\": {} notetrack entries do not fit in MW2 and are dropped", weapon, dropped);
+        }
+
+        template<typename From, typename To> To** ConvertModels(From* const* src, HelperToIw4& h)
+        {
+            if (!src)
+                return nullptr;
+            auto* out = m_memory.Alloc<To*>(16);
+            for (auto i = 0; i < 16; i++)
+                out[i] = h.Model(src[i]);
+            return out;
+        }
+
+        IW4::WeaponDef* ConvertDef(const std::string& weapon, const IW5::WeaponDef& s, HelperToIw4& h)
+        {
+            auto* d = m_memory.Alloc<IW4::WeaponDef>();
+            ConvertWeaponDefCommonFieldsToIW4(s, *d, h);
+
+            // weapType: MW3 has WEAPTYPE_NONE = 0 before the MW2 values
+            const auto type = static_cast<int>(s.weapType);
+            d->weapType = static_cast<IW4::weapType_t>(type > 0 ? type - 1 : 0);
+
+            d->szXAnimsRightHanded = ConvertAnims(s.szXAnimsRightHanded, h);
+            d->szXAnimsLeftHanded = ConvertAnims(s.szXAnimsLeftHanded, h);
+            ConvertNoteTracks(s.notetrackSoundMapKeys, s.notetrackSoundMapValues, 24, d->notetrackSoundMapKeys, d->notetrackSoundMapValues, weapon, h, true);
+            ConvertNoteTracks(s.notetrackRumbleMapKeys, s.notetrackRumbleMapValues, 16, d->notetrackRumbleMapKeys, d->notetrackRumbleMapValues, weapon, h);
+            d->gunXModel = ConvertModels<IW5::XModel, IW4::XModel>(s.gunXModel, h);
+            d->worldModel = ConvertModels<IW5::XModel, IW4::XModel>(s.worldModel, h);
+            if (s.bounceSound)
+            {
+                d->bounceSound = m_memory.Alloc<IW4::SndAliasCustom>(IW4::SURF_TYPE_NUM);
+                for (auto i = 0; i < IW4::SURF_TYPE_NUM && i < IW5::SURF_TYPE_COUNT; i++)
+                    d->bounceSound[i] = h.Sound(s.bounceSound[i]);
+            }
+            d->originalAiVsAiAccuracyGraphKnotCount = s.originalAiVsAiAccuracyGraphKnotCount;
+            d->originalAiVsPlayerAccuracyGraphKnotCount = s.originalAiVsPlayerAccuracyGraphKnotCount;
+
+            // MW2 weapons name their ammo and clip (shared by variants); an empty MW3 name would be shared by all
+            if (!d->szAmmoName || !d->szAmmoName[0])
+                d->szAmmoName = m_memory.Dup(weapon.c_str());
+            if (!d->szClipName || !d->szClipName[0])
+                d->szClipName = m_memory.Dup(weapon.c_str());
+
+            const auto& t = s.stateTimers;
+            d->iFireDelay = t.iFireDelay;
+            d->iMeleeDelay = t.iMeleeDelay;
+            d->meleeChargeDelay = t.meleeChargeDelay;
+            d->iDetonateDelay = t.iDetonateDelay;
+            d->iRechamberTime = t.iRechamberTime;
+            d->rechamberTimeOneHanded = t.rechamberTimeOneHanded;
+            d->iRechamberBoltTime = t.iRechamberBoltTime;
+            d->iHoldFireTime = t.iHoldFireTime;
+            d->iDetonateTime = t.iDetonateTime;
+            d->iMeleeTime = t.iMeleeTime;
+            d->meleeChargeTime = t.meleeChargeTime;
+            d->iReloadTime = t.iReloadTime;
+            d->reloadShowRocketTime = t.reloadShowRocketTime;
+            d->iReloadEmptyTime = t.iReloadEmptyTime;
+            d->iReloadAddTime = t.iReloadAddTime;
+            d->iReloadStartTime = t.iReloadStartTime;
+            d->iReloadStartAddTime = t.iReloadStartAddTime;
+            d->iReloadEndTime = t.iReloadEndTime;
+            d->iDropTime = t.iDropTime;
+            d->iRaiseTime = t.iRaiseTime;
+            d->iAltDropTime = t.iAltDropTime;
+            d->quickDropTime = t.quickDropTime;
+            d->quickRaiseTime = t.quickRaiseTime;
+            d->iBreachRaiseTime = t.iBreachRaiseTime;
+            d->iEmptyRaiseTime = t.iEmptyRaiseTime;
+            d->iEmptyDropTime = t.iEmptyDropTime;
+            d->sprintInTime = t.sprintInTime;
+            d->sprintLoopTime = t.sprintLoopTime;
+            d->sprintOutTime = t.sprintOutTime;
+            d->stunnedTimeBegin = t.stunnedTimeBegin;
+            d->stunnedTimeLoop = t.stunnedTimeLoop;
+            d->stunnedTimeEnd = t.stunnedTimeEnd;
+            d->nightVisionWearTime = t.nightVisionWearTime;
+            d->nightVisionWearTimeFadeOutEnd = t.nightVisionWearTimeFadeOutEnd;
+            d->nightVisionWearTimePowerUp = t.nightVisionWearTimePowerUp;
+            d->nightVisionRemoveTime = t.nightVisionRemoveTime;
+            d->nightVisionRemoveTimePowerDown = t.nightVisionRemoveTimePowerDown;
+            d->nightVisionRemoveTimeFadeInStart = t.nightVisionRemoveTimeFadeInStart;
+            d->fuseTime = t.fuseTime;
+            d->aiFuseTime = t.aiFuseTime;
+            d->overlayMaterial = h.Material(s.overlay.shader);
+            d->overlayMaterialLowRes = h.Material(s.overlay.shaderLowRes);
+            d->overlayMaterialEMP = h.Material(s.overlay.shaderEMP);
+            d->overlayMaterialEMPLowRes = h.Material(s.overlay.shaderEMPLowRes);
+            d->overlayReticle = static_cast<decltype(d->overlayReticle)>(s.overlay.reticle);
+            d->overlayWidth = s.overlay.width;
+            d->overlayHeight = s.overlay.height;
+            d->overlayWidthSplitscreen = s.overlay.widthSplitscreen;
+            d->overlayHeightSplitscreen = s.overlay.heightSplitscreen;
+            return d;
+        }
+
+        MemoryManager& m_memory;
+        Zone& m_zone;
+    };
+} // namespace
+
 namespace IW5::mw2
 {
     void ConfigureMw2WeaponConverters(AssetCreatorCollection& collection, Zone& zone, MemoryManager& memory)
     {
         collection.AddAssetCreator(std::make_unique<WeaponConverter>(memory, zone));
+    }
+
+    void ConfigureMw3ToMw2WeaponConverters(AssetCreatorCollection& collection, Zone& zone, MemoryManager& memory)
+    {
+        collection.AddAssetCreator(std::make_unique<Mw3WeaponConverter>(memory, zone));
     }
 } // namespace IW5::mw2

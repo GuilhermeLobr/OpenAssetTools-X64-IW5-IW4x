@@ -22,6 +22,10 @@ namespace
         std::string entryName;
     };
 
+    // Entry that marks an iwd written by this Linker. Such an iwd (an older build installed in the game) does not
+    // count as "the game already has the file": it is replaced by the new build, which would then miss the file.
+    constexpr auto GENERATED_MARKER = "oat_generated.txt";
+
     std::string NormalizeKey(std::string path)
     {
         std::ranges::replace(path, '\\', '/');
@@ -31,7 +35,7 @@ namespace
 
     // Lowercase entry name -> first iwd that has it. Iwds are scanned by name, highest first, as IW engines let
     // later iwds override earlier ones.
-    std::unordered_map<std::string, IwdFileRef> IndexIwds(const std::vector<std::string>& folders)
+    std::unordered_map<std::string, IwdFileRef> IndexIwds(const std::vector<std::string>& folders, const bool skipGenerated)
     {
         std::unordered_map<std::string, IwdFileRef> index;
         for (const auto& folder : folders)
@@ -49,6 +53,11 @@ namespace
                 const auto unz = unzOpen64(f.string().c_str());
                 if (!unz)
                     continue;
+                if (skipGenerated && unzLocateFile(unz, GENERATED_MARKER, 2) == UNZ_OK)
+                {
+                    unzClose(unz);
+                    continue;
+                }
                 for (auto ret = unzGoToFirstFile(unz); ret == UNZ_OK; ret = unzGoToNextFile(unz))
                 {
                     unz_file_info64 info;
@@ -93,6 +102,8 @@ namespace
         static std::vector<std::string> files;
         return files;
     }
+
+    bool g_toMw2 = false; // direction of the recorded files
 } // namespace
 
 namespace IW5::mw2
@@ -110,6 +121,12 @@ namespace IW5::mw2
             files.emplace_back(path);
     }
 
+    void AddMw3StreamedSoundFile(const std::string& path)
+    {
+        g_toMw2 = true;
+        AddMw2StreamedSoundFile(path);
+    }
+
     void WriteMw2StreamedSounds(const std::string& outDir, const std::string& zoneName)
     {
         auto files = std::move(StreamedFiles());
@@ -117,8 +134,11 @@ namespace IW5::mw2
         if (files.empty())
             return;
 
-        const auto mw3 = IndexIwds(Mw3MainFolders());
-        const auto mw2 = IndexIwds(GetMw2MainFolders());
+        // "mw3" is the game being built for, "mw2" the one the files come from; swapped for MW3 -> MW2
+        const auto mw3 = IndexIwds(g_toMw2 ? GetMw2MainFolders() : Mw3MainFolders(), true);
+        const auto mw2 = IndexIwds(g_toMw2 ? Mw3MainFolders() : GetMw2MainFolders(), false);
+        if (g_toMw2)
+            con::info("MW3 -> MW2: in the next lines \"MW2\" and \"MW3\" are swapped");
 
         std::vector<std::pair<std::string, const IwdFileRef*>> toCopy;
         auto inMw3 = 0u;
@@ -167,6 +187,9 @@ namespace IW5::mw2
             zipCloseFileInZip(zip);
             written++;
         }
+        zip_fileinfo markerInfo{};
+        zipOpenNewFileInZip64(zip, GENERATED_MARKER, &markerInfo, nullptr, 0, nullptr, 0, nullptr, Z_DEFLATED, Z_DEFAULT_COMPRESSION, 0);
+        zipCloseFileInZip(zip);
         zipClose(zip, nullptr);
         con::info("Created \"{}\" with {} streamed sounds of MW2", iwdPath, written);
     }

@@ -42,6 +42,16 @@ namespace IW5::mw2
     OAT_MW2_GLOBAL_ASSET(IW5, MaterialTechniqueSet, AssetTechniqueSet)
     OAT_MW2_GLOBAL_ASSET(IW5, XModelSurfs, AssetXModelSurfs)
     OAT_MW2_GLOBAL_ASSET(IW5, LoadedSound, AssetLoadedSound)
+    OAT_MW2_GLOBAL_ASSET(IW5, snd_alias_list_t, AssetSound)
+    OAT_MW2_GLOBAL_ASSET(IW5, SndCurve, AssetSoundCurve)
+    OAT_MW2_GLOBAL_ASSET(IW5, XAnimParts, AssetXAnim)
+    OAT_MW2_GLOBAL_ASSET(IW5, Material, AssetMaterial)
+    OAT_MW2_GLOBAL_ASSET(IW5, XModel, AssetXModel)
+    OAT_MW2_GLOBAL_ASSET(IW5, PhysPreset, AssetPhysPreset)
+    OAT_MW2_GLOBAL_ASSET(IW5, PhysCollmap, AssetPhysCollMap)
+    OAT_MW2_GLOBAL_ASSET(IW5, FxEffectDef, AssetFx)
+    OAT_MW2_GLOBAL_ASSET(IW5, TracerDef, AssetTracer)
+    OAT_MW2_GLOBAL_ASSET(IW5, WeaponCompleteDef, AssetWeapon)
 
 #undef OAT_MW2_GLOBAL_ASSET
 

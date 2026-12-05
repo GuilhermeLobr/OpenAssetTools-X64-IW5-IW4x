@@ -1,10 +1,12 @@
 #include "Linker.h"
 
 #include "Game/IW5/Script/GscCompileIW5.h"
+#include "Game/IW5/IW5.h"
 #include "Game/IW5/Mw2/LoaderMw2IW5.h"
 #include "Game/IW5/Mw2/LoaderMw2StreamedIW5.h"
 #include "Game/IW5/ZoneArchIW5.h"
 
+#include "GameInstalls.h"
 #include "LinkerArgs.h"
 #include "LinkerPaths.h"
 #include "ObjContainer/SoundBank/SoundBankWriter.h"
@@ -252,7 +254,7 @@ namespace
 
         // MW3 x64 fork: picks the output format. Order: --x86/--x64, then the MW3 zones given with -l,
         // then the marker the Unlinker writes in the dump (<dump>/_oat_origem.txt), then x64.
-        std::optional<bool> ShouldBuildX86() const
+        std::optional<bool> ShouldBuildX86()
         {
             namespace za = IW5::zone_arch;
             if (m_args.m_target_x86 && m_args.m_target_x64)
@@ -282,12 +284,12 @@ namespace
             }
             if (!x86Zones.empty())
             {
-                con::info("Output format: MW3 x86 (32-bit), detected from \"{}\"", x86Zones.front());
+                m_output_format_message = std::format("Output format: MW3 x86 (32-bit), detected from \"{}\"", x86Zones.front());
                 return true;
             }
             if (!x64Zones.empty())
             {
-                con::info("Output format: MW3 x64, detected from \"{}\"", x64Zones.front());
+                m_output_format_message = std::format("Output format: MW3 x64, detected from \"{}\"", x64Zones.front());
                 return false;
             }
 
@@ -307,22 +309,22 @@ namespace
                 {
                     if (origin == "x86")
                     {
-                        con::info("Output format: MW3 x86 (32-bit), the dump of \"{}\" came from an x86 zone", projectName);
+                        m_output_format_message = std::format("Output format: MW3 x86 (32-bit), the dump of \"{}\" came from an x86 zone", projectName);
                         return true;
                     }
                     if (origin == "x64")
                     {
-                        con::info("Output format: MW3 x64, the dump of \"{}\" came from an x64 zone", projectName);
+                        m_output_format_message = std::format("Output format: MW3 x64, the dump of \"{}\" came from an x64 zone", projectName);
                         return false;
                     }
                 }
             }
 
 #ifdef ARCH_x64
-            con::info("Output format: MW3 x64 (default). Use --x86 for a 32-bit zone.");
+            m_output_format_message = std::format("Output format: MW3 x64 (default). Use --x86 for a 32-bit zone.");
             return false;
 #else
-            con::info("Output format: MW3 x86 (32-bit Linker)");
+            m_output_format_message = std::format("Output format: MW3 x86 (32-bit Linker)");
             return true;
 #endif
         }
@@ -356,6 +358,8 @@ namespace
             }
             if (mw2Folders.empty())
                 return;
+            if (!m_installs.mw3.empty())
+                IW5::mw2::AddMw3MainFolder((m_installs.mw3.front() / "main").string());
 
             const auto addIfMissing = [this](const fs::path& folder)
             {
@@ -381,10 +385,165 @@ namespace
             addIfMissing(mw2Folders.front());
             if (!mw3Folders.empty())
                 addIfMissing(mw3Folders.front());
+
+            // the MW2 and the MW3 common.ff share the name, so in one folder the MW3 one is called mw3_common.ff
+            auto folders = mw3Folders;
+            folders.insert(folders.end(), mw2Folders.begin(), mw2Folders.end());
+            for (const auto& folder : folders)
+            {
+                const auto candidate = folder / "mw3_common.ff";
+                if (!fs::is_regular_file(candidate) || HasMw3Common())
+                    continue;
+                con::info("Also loading MW3 base zone \"{}\" for the MW2 conversion", candidate.string());
+                m_args.m_zones_to_load.emplace(m_args.m_zones_to_load.begin(), candidate.string());
+            }
+
+            for (const auto* base : {"common.ff", "code_post_gfx.ff"})
+            {
+                if (!HasMw2Zone(base))
+                    AddZoneFirst(game_installs::FindZone(m_installs.mw2, base), "MW2 base zone");
+            }
+            if (!HasMw3Common())
+                AddZoneFirst(game_installs::FindZone(m_installs.mw3, "common.ff"), "MW3 base zone");
+
+            // MW3 code_post_gfx.ff has the effect shaders; converting the MW2 ones replaces global shaders and breaks smoke
+            const auto mw3PostGfx = game_installs::FindZone(m_installs.mw3, "code_post_gfx.ff");
+            const auto hasMw3PostGfx = std::any_of(m_args.m_zones_to_load.begin(),
+                                                   m_args.m_zones_to_load.end(),
+                                                   [](const std::string& zone)
+                                                   {
+                                                       return fs::path(zone).filename() == "code_post_gfx.ff"
+                                                              && IW5::zone_arch::Detect(zone) != IW5::zone_arch::FastFileKind::MW2;
+                                                   });
+            if (!hasMw3PostGfx)
+                AddZoneFirst(mw3PostGfx, "MW3 base zone");
+        }
+
+        void AddZoneFirst(const fs::path& zone, const char* reason)
+        {
+            if (zone.empty())
+                return;
+            con::info("Also loading {} \"{}\"", reason, zone.string());
+            m_args.m_zones_to_load.emplace(m_args.m_zones_to_load.begin(), zone.string());
+        }
+
+        [[nodiscard]] bool HasMw2Zone(const char* fileName) const
+        {
+            return std::any_of(m_args.m_zones_to_load.begin(),
+                               m_args.m_zones_to_load.end(),
+                               [fileName](const std::string& zone)
+                               {
+                                   return fs::path(zone).filename() == fileName && IW5::zone_arch::Detect(zone) == IW5::zone_arch::FastFileKind::MW2;
+                               });
+        }
+
+        [[nodiscard]] bool HasMw3Common() const
+        {
+            namespace za = IW5::zone_arch;
+            return std::any_of(m_args.m_zones_to_load.begin(),
+                               m_args.m_zones_to_load.end(),
+                               [](const std::string& zone)
+                               {
+                                   const auto name = fs::path(zone).filename();
+                                   return (name == "common.ff" || name == "mw3_common.ff") && za::Detect(zone) != za::FastFileKind::MW2;
+                               });
+        }
+
+        // <ff folder>/main (files copied next to the Linker) or the main folder of the MW2 installation
+        [[nodiscard]] fs::path Mw2MainFolder(const fs::path& zonePath) const
+        {
+            auto folder = fs::absolute(zonePath).parent_path();
+            if (fs::is_directory(folder / "main"))
+                return folder / "main";
+            if (folder.filename() != "zone")
+                folder = folder.parent_path();
+            std::error_code ec;
+            const auto nextToZone = folder.parent_path() / "main";
+            if (fs::is_directory(nextToZone, ec) && fs::exists(folder.parent_path() / "iw4sp.exe", ec))
+                return nextToZone;
+            if (!m_installs.mw2.empty())
+                return m_installs.mw2.front() / "main";
+            return nextToZone;
+        }
+
+        // MW3 x64 fork: say which files of MW2 are missing, so the user does not have to guess from asset errors
+        void CheckMw2Files()
+        {
+            namespace za = IW5::zone_arch;
+            std::vector<fs::path> mw2Zones;
+            for (const auto& zonePath : m_args.m_zones_to_load)
+            {
+                if (za::Detect(zonePath) == za::FastFileKind::MW2)
+                    mw2Zones.emplace_back(fs::absolute(fs::path(zonePath)));
+            }
+            if (mw2Zones.empty())
+                return;
+
+            for (const auto* base : {"common.ff", "code_post_gfx.ff"})
+            {
+                const auto found = std::any_of(mw2Zones.begin(),
+                                               mw2Zones.end(),
+                                               [base](const fs::path& zone)
+                                               {
+                                                   return zone.filename() == base;
+                                               });
+                if (!found)
+                    m_mw2_missing.emplace_back(std::format("Missing MW2 file \"{}\": copy it from <MW2>/zone/<language>/ next to your MW2 .ff files", base));
+            }
+
+            // MW3 common.ff has the "_sat" technique sets; without it the MW2 shaders get converted and the game crashes drawing them
+            if (!HasMw3Common())
+                m_mw2_missing.emplace_back("Missing MW3 file \"mw3_common.ff\": copy <MW3>/zone/<language>/common.ff next to your .ff files with "
+                                           "that name. Without it MW2 shaders are converted and the game may crash");
+
+            for (const auto& zone : mw2Zones)
+            {
+                const auto mainFolder = Mw2MainFolder(zone);
+                std::error_code ec;
+                auto hasIwd = false;
+                for (const auto& entry : fs::directory_iterator(mainFolder, ec))
+                    hasIwd = hasIwd || entry.path().extension() == ".iwd";
+                if (hasIwd)
+                    return;
+            }
+            m_mw2_missing.emplace_back("MW2 textures and streamed sounds (main/*.iwd) were not found: they will be missing in game. Copy <MW2>/main/*.iwd "
+                                       "into a \"main\" folder next to your MW2 .ff files");
+        }
+
+        void PrintMw2Missing() const
+        {
+            if (m_mw2_missing.empty())
+                return;
+            for (const auto& message : m_mw2_missing)
+                con::warn("{}", message);
+            con::warn("These files come from your installations of Call of Duty: Modern Warfare 2 (2009) and Modern Warfare 3.");
+        }
+
+        // MW3 x64 fork: a -l file that is not in the given place is taken from the installed games.
+        // The OAT folder comes first; then MW3, then MW2.
+        void ResolveZonePaths()
+        {
+            for (auto& zonePath : m_args.m_zones_to_load)
+            {
+                std::error_code ec;
+                const fs::path path(zonePath);
+                if (fs::exists(path, ec) || path.has_parent_path())
+                    continue;
+                auto found = game_installs::FindZone(m_installs.mw3, zonePath);
+                if (found.empty())
+                    found = game_installs::FindZone(m_installs.mw2, zonePath);
+                if (found.empty())
+                    continue;
+                con::info("\"{}\" is not in this folder, using \"{}\"", zonePath, found.string());
+                zonePath = found.string();
+            }
         }
 
         bool Start() override
         {
+            m_installs = game_installs::Find();
+            ResolveZonePaths();
+
             const auto buildX86 = ShouldBuildX86();
             if (!buildX86)
                 return false;
@@ -407,16 +566,20 @@ namespace
             {
                 if (IW5::zone_arch::Detect(zonePath) != IW5::zone_arch::FastFileKind::MW2)
                     continue;
-                auto folder = fs::absolute(fs::path(zonePath)).parent_path();
-                if (folder.filename() != "zone")
-                    folder = folder.parent_path();
-                const auto mainFolder = folder.parent_path() / "main";
+                const auto mainFolder = Mw2MainFolder(zonePath);
                 if (fs::is_directory(mainFolder))
                 {
                     con::info("MW2 zone \"{}\": textures are read from \"{}\"", zonePath, mainFolder.string());
                     IW5::mw2::AddMw2MainFolder(mainFolder.string());
                 }
             }
+
+            // MW3 -> MW2: streamed sounds MW2 already has are looked up in its main folder
+            if (IW5::mw2::GetMw2MainFolders().empty() && !m_installs.mw2.empty())
+                IW5::mw2::AddMw2MainFolder((m_installs.mw2.front() / "main").string());
+
+            CheckMw2Files();
+            PrintMw2Missing();
 
             LinkerPathManager paths(m_args);
 
@@ -443,6 +606,7 @@ namespace
 
             UnloadZones();
 
+            PrintMw2Missing();
             Summarize(result);
 
             return result;
@@ -560,7 +724,56 @@ namespace
             if (!LoadGdtFilesFromZoneDefinition(context.m_gdt_files, zoneDefinition, &paths.m_gdt_paths.GetSearchPaths()))
                 return nullptr;
 
+            const auto sourceFile = paths.m_source_paths.GetSearchPaths().Open(std::format("{}.zone", targetName));
+            if (sourceFile.IsOpen())
+                context.m_zone_source.assign(std::istreambuf_iterator<char>(*sourceFile.m_stream), std::istreambuf_iterator<char>());
+
+            for (const auto& loadedZone : m_loaded_zones)
+            {
+                if (loadedZone->m_game_id != GameId::IW5 || loadedZone->m_name != targetName)
+                    continue;
+                for (const auto* text : loadedZone->m_pools.PoolAssets<IW5::AssetLocalize>())
+                {
+                    if (!text->m_name.starts_with(","))
+                        context.m_original_localize.emplace_back(text->m_name, text->Asset()->value ? text->Asset()->value : "");
+                }
+            }
+
+            if (zoneDefinition.m_game == GameId::IW5)
+                ReferenceGlobalAssets(context, zoneDefinition);
+
             return zone_creator::CreateZoneForDefinition(zoneDefinition.m_game, context);
+        }
+
+        // MW3 x64 fork: the game always has MW3 code_post_gfx.ff loaded, so its graphics, tracer and sound assets are only referenced. A copy
+        // in a mod replaces the global one and breaks effects (smoke). An asset listed in the .zone file is still included.
+        void ReferenceGlobalAssets(ZoneCreationContext& context, const ZoneDefinition& zoneDefinition) const
+        {
+            for (const auto* zone : m_global_zones)
+            {
+                if (zone->m_name == zoneDefinition.m_name)
+                    continue;
+
+                for (const auto* asset : zone->m_pools)
+                {
+                    const auto type = asset->m_type;
+                    if (type != IW5::ASSET_TYPE_TECHNIQUE_SET && type != IW5::ASSET_TYPE_VERTEXSHADER && type != IW5::ASSET_TYPE_PIXELSHADER
+                        && type != IW5::ASSET_TYPE_VERTEXDECL && type != IW5::ASSET_TYPE_IMAGE && type != IW5::ASSET_TYPE_MATERIAL
+                        && type != IW5::ASSET_TYPE_TRACER && type != IW5::ASSET_TYPE_LOADED_SOUND && type != IW5::ASSET_TYPE_SOUND_CURVE)
+                        continue;
+                    if (asset->m_name.starts_with(","))
+                        continue;
+
+                    const auto listed = std::any_of(zoneDefinition.m_assets.begin(),
+                                                    zoneDefinition.m_assets.end(),
+                                                    [asset](const auto& entry)
+                                                    {
+                                                        return entry.m_asset_type == asset->m_type && entry.m_asset_name == asset->m_name;
+                                                    });
+                    if (!listed)
+                        context.m_ignored_assets.m_entries.emplace_back(type, asset->m_name, true);
+                }
+            }
         }
 
         static bool WriteZoneToFile(IOutputPath& outPath, const Zone& zone)
@@ -625,6 +838,12 @@ namespace
 
                 PathGameContext gameContext(paths, projectName, zoneDefinition->m_game);
 
+                // MW3 x64 fork: x86/x64 only applies to MW3 (IW5) zones
+                if (zoneDefinition->m_game == GameId::IW5 && !m_output_format_message.empty())
+                {
+                    con::info("{}", m_output_format_message);
+                }
+
                 if (!zoneDefinition->m_assets.empty())
                 {
                     if (!BuildFastFile(paths, projectName, targetName, *zoneDefinition))
@@ -670,6 +889,10 @@ namespace
 
                 LogLoadedZone(*zone);
 
+                if (zone->m_game_id == GameId::IW5 && fs::path(zonePath).filename() == "code_post_gfx.ff"
+                    && IW5::zone_arch::Detect(zonePath) != IW5::zone_arch::FastFileKind::MW2)
+                    m_global_zones.push_back(zone.get());
+
                 m_loaded_zones.emplace_back(std::move(zone));
             }
 
@@ -688,6 +911,7 @@ namespace
                 con::debug("Unloaded zone \"{}\"", zoneName);
             }
             m_loaded_zones.clear();
+            m_global_zones.clear();
         }
 
         static bool GetProjectAndTargetFromProjectSpecifier(const std::string& projectSpecifier, std::string& projectName, std::string& targetName)
@@ -732,6 +956,10 @@ namespace
 
         LinkerArgs m_args;
         std::vector<std::unique_ptr<Zone>> m_loaded_zones;
+        std::vector<const Zone*> m_global_zones;
+        std::vector<std::string> m_mw2_missing;
+        game_installs::Installs m_installs;
+        std::string m_output_format_message;
     };
 } // namespace
 

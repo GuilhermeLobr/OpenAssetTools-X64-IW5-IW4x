@@ -44,6 +44,11 @@ namespace
     static_assert(offsetof(IW5::FxElemDef, fadeInfo) == offsetof(IW4::FxElemDef, fadeInfo));
     static_assert(offsetof(IW5::FxElemDef, randomSeed) > offsetof(IW4::FxElemDef, fadeInfo));
 
+    template<typename T> XAssetInfo<T>* FindMw3(const std::string& name)
+    {
+        return FindMw2<T>(name); // the struct type selects the game
+    }
+
     class FxConverter final : public AssetCreator<IW5::AssetFx>
     {
     public:
@@ -233,6 +238,191 @@ namespace
     private:
         MemoryManager& m_memory;
     };
+    // MW3 -> MW2: the same layout in the other direction. MW2 has no occlusion query fields, no randomSeed and no
+    // spot light def, so those are dropped.
+    class Mw3FxConverter final : public AssetCreator<IW4::AssetFx>
+    {
+    public:
+        explicit Mw3FxConverter(MemoryManager& memory)
+            : m_memory(memory)
+        {
+        }
+
+        AssetCreationResult CreateAsset(const std::string& assetName, AssetCreationContext& context) override
+        {
+            const auto* info = FindMw3<IW5::FxEffectDef>(assetName);
+            if (!info)
+                return AssetCreationResult::NoAction();
+            const auto* src = info->Asset();
+
+            auto* fx = m_memory.Alloc<IW4::FxEffectDef>();
+            AssetRegistration<IW4::AssetFx> registration(assetName, fx);
+            fx->name = m_memory.Dup(assetName.c_str());
+            fx->flags = src->flags;
+            fx->totalSize = src->totalSize;
+            fx->msecLoopingLife = src->msecLoopingLife;
+
+            const int counts[3]{src->elemDefCountLooping, src->elemDefCountOneShot, src->elemDefCountEmission};
+            int newCounts[3]{0, 0, 0};
+            std::vector<IW4::FxElemDef> elems;
+            auto index = 0;
+            for (auto group = 0; group < 3; group++)
+            {
+                for (auto i = 0; i < counts[group]; i++, index++)
+                {
+                    const auto& e = src->elemDefs[index];
+                    if (e.elemType == IW5::FX_ELEM_TYPE_SPOT_LIGHT)
+                    {
+                        con::warn("Effect \"{}\": MW3 spot light element removed (MW2 has no light def in effects)", assetName);
+                        continue;
+                    }
+                    IW4::FxElemDef d{};
+                    if (!ConvertElem(e, d, context, registration))
+                        return AssetCreationResult::Failure();
+                    elems.push_back(d);
+                    newCounts[group]++;
+                }
+            }
+            fx->elemDefCountLooping = newCounts[0];
+            fx->elemDefCountOneShot = newCounts[1];
+            fx->elemDefCountEmission = newCounts[2];
+            if (!elems.empty())
+            {
+                fx->elemDefs = m_memory.Alloc<IW4::FxElemDef>(elems.size());
+                std::memcpy(fx->elemDefs, elems.data(), sizeof(IW4::FxElemDef) * elems.size());
+            }
+            return AssetCreationResult::Success(context.AddAsset(std::move(registration)));
+        }
+
+    private:
+        template<typename Asset> typename Asset::Type* Dep(const char* name, AssetCreationContext& context, GenericAssetRegistration& registration)
+        {
+            if (!name)
+                return nullptr;
+            auto* dep = context.LoadDependency<Asset>(CleanName(name));
+            if (!dep)
+                return nullptr;
+            registration.AddDependency(dep);
+            return dep->Asset();
+        }
+
+        // Effects referenced by name (runner, impact, death, emitted): include them in the zone and keep the name
+        IW4::FxEffectDefRef ConvertRef(const IW5::FxEffectDefRef& r, AssetCreationContext& context, GenericAssetRegistration& registration)
+        {
+            IW4::FxEffectDefRef out{};
+            if (r.name)
+            {
+                const auto name = CleanName(r.name);
+                Dep<IW4::AssetFx>(name.c_str(), context, registration);
+                out.name = m_memory.Dup(name.c_str());
+            }
+            return out;
+        }
+
+        bool ConvertVisual(const unsigned char type, const IW5::FxElemVisuals& s, IW4::FxElemVisuals& d, AssetCreationContext& context, GenericAssetRegistration& registration)
+        {
+            d = {};
+            switch (type)
+            {
+            case IW5::FX_ELEM_TYPE_MODEL:
+                d.model = Dep<IW4::AssetXModel>(s.model ? s.model->name : nullptr, context, registration);
+                return !s.model || d.model;
+            case IW5::FX_ELEM_TYPE_RUNNER:
+                d.effectDef = ConvertRef(s.effectDef, context, registration);
+                return true;
+            case IW5::FX_ELEM_TYPE_SOUND:
+                if (s.soundName)
+                {
+                    Dep<IW4::AssetSound>(s.soundName, context, registration);
+                    d.soundName = m_memory.Dup(CleanName(s.soundName).c_str());
+                }
+                return true;
+            case IW5::FX_ELEM_TYPE_OMNI_LIGHT:
+                return true;
+            default:
+                d.material = Dep<IW4::AssetMaterial>(s.material ? s.material->info.name : nullptr, context, registration);
+                return !s.material || d.material;
+            }
+        }
+
+        bool ConvertElem(const IW5::FxElemDef& s, IW4::FxElemDef& d, AssetCreationContext& context, GenericAssetRegistration& registration)
+        {
+            std::memcpy(&d, &s, offsetof(IW5::FxElemDef, fadeInfo) + sizeof(s.fadeInfo)); // same layout up to fadeInfo
+
+            d.visuals = {};
+            if (s.elemType == IW5::FX_ELEM_TYPE_DECAL)
+            {
+                if (s.visuals.markArray && s.visualCount)
+                {
+                    d.visuals.markArray = m_memory.Alloc<IW4::FxElemMarkVisuals>(s.visualCount);
+                    for (auto v = 0; v < s.visualCount; v++)
+                        for (auto m = 0; m < 2; m++)
+                        {
+                            const auto* mat = s.visuals.markArray[v].materials[m];
+                            d.visuals.markArray[v].materials[m] = Dep<IW4::AssetMaterial>(mat ? mat->info.name : nullptr, context, registration);
+                        }
+                }
+            }
+            else if (s.visualCount > 1)
+            {
+                if (s.visuals.array)
+                {
+                    d.visuals.array = m_memory.Alloc<IW4::FxElemVisuals>(s.visualCount);
+                    for (auto v = 0; v < s.visualCount; v++)
+                        if (!ConvertVisual(s.elemType, s.visuals.array[v], d.visuals.array[v], context, registration))
+                            return false;
+                }
+            }
+            else if (!ConvertVisual(s.elemType, s.visuals.instance, d.visuals.instance, context, registration))
+                return false;
+
+            d.effectOnImpact = ConvertRef(s.effectOnImpact, context, registration);
+            d.effectOnDeath = ConvertRef(s.effectOnDeath, context, registration);
+            d.effectEmitted = ConvertRef(s.effectEmitted, context, registration);
+
+            d.extended = {};
+            if (s.elemType == IW5::FX_ELEM_TYPE_TRAIL)
+                d.extended.trailDef = reinterpret_cast<IW4::FxTrailDef*>(s.extended.trailDef);
+            else if (s.elemType == IW5::FX_ELEM_TYPE_SPARK_FOUNTAIN)
+                d.extended.sparkFountainDef = reinterpret_cast<IW4::FxSparkFountainDef*>(s.extended.sparkFountainDef);
+            return true;
+        }
+
+        MemoryManager& m_memory;
+    };
+
+    class Mw3TracerConverter final : public AssetCreator<IW4::AssetTracer>
+    {
+    public:
+        explicit Mw3TracerConverter(MemoryManager& memory)
+            : m_memory(memory)
+        {
+        }
+
+        AssetCreationResult CreateAsset(const std::string& assetName, AssetCreationContext& context) override
+        {
+            const auto* info = FindMw3<IW5::TracerDef>(assetName);
+            if (!info)
+                return AssetCreationResult::NoAction();
+            auto* t = m_memory.Alloc<IW4::TracerDef>();
+            std::memcpy(t, info->Asset(), sizeof(*t));
+            t->name = m_memory.Dup(assetName.c_str());
+            AssetRegistration<IW4::AssetTracer> registration(assetName, t);
+            const auto* mat = info->Asset()->material;
+            if (mat && mat->info.name)
+            {
+                auto* dep = context.LoadDependency<IW4::AssetMaterial>(CleanName(mat->info.name));
+                if (!dep)
+                    return AssetCreationResult::Failure();
+                registration.AddDependency(dep);
+                t->material = dep->Asset();
+            }
+            return AssetCreationResult::Success(context.AddAsset(std::move(registration)));
+        }
+
+    private:
+        MemoryManager& m_memory;
+    };
 } // namespace
 
 namespace IW5::mw2
@@ -241,5 +431,11 @@ namespace IW5::mw2
     {
         collection.AddAssetCreator(std::make_unique<FxConverter>(memory));
         collection.AddAssetCreator(std::make_unique<TracerConverter>(memory));
+    }
+
+    void ConfigureMw3ToMw2FxConverters(AssetCreatorCollection& collection, MemoryManager& memory)
+    {
+        collection.AddAssetCreator(std::make_unique<Mw3FxConverter>(memory));
+        collection.AddAssetCreator(std::make_unique<Mw3TracerConverter>(memory));
     }
 } // namespace IW5::mw2

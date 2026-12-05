@@ -9,11 +9,9 @@ public:
     static constexpr auto DEFAULT_BASE_FOLDER = ".";
     static constexpr auto DEFAULT_CACHE_FOLDER = "?base?/.oat/cache/?project?";
     static constexpr auto DEFAULT_OUTPUT_FOLDER = "?base?/zone_out/?project?";
-    // MW3 x64 fork: also the decompiled scripts and the Unlinker's default output folder (zone_dump/<game>/<zone>), searched
-    // after zone_raw. The zone definition is read before the game is known, so its search uses zone_dump/iw5 (MW3).
-    static constexpr auto DEFAULT_ASSET_SEARCH_PATH = "?base?/raw;?base?/raw/?game?;?base?/zone_raw/?project?;?base?/decompiled/?project?;?base?/zone_dump/?game?/?project?;?base?/zone_dump/?game?/decompiled/?project?;?bin?/raw/?game?";
-    static constexpr auto DEFAULT_GDT_SEARCH_PATH = "?base?/source_data;?base?/zone_raw/?project?/source_data;?base?/zone_dump/?game?/?project?/source_data";
-    static constexpr auto DEFAULT_SOURCE_SEARCH_PATH = "?base?/zone_raw/?project?;?base?/zone_raw/?project?/zone_source;?base?/zone_source;?base?/zone_dump/iw5/?project?;?base?/zone_dump/iw5/?project?/zone_source";
+    static constexpr auto DEFAULT_ASSET_SEARCH_PATH = "?base?/raw;?base?/raw/?game?;?base?/zone_raw/?project?;?bin?/raw/?game?";
+    static constexpr auto DEFAULT_GDT_SEARCH_PATH = "?base?/source_data;?base?/zone_raw/?project?/source_data";
+    static constexpr auto DEFAULT_SOURCE_SEARCH_PATH = "?base?/zone_raw/?project?;?base?/zone_raw/?project?/zone_source;?base?/zone_source";
 
     LinkerArgs();
     bool ParseArgs(int argc, const char** argv, bool& shouldContinue);

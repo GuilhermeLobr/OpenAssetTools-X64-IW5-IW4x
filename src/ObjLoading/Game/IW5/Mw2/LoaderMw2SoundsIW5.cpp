@@ -7,6 +7,7 @@
 #include "Mw2GlobalPoolsIW5.h"
 #include "Utils/Logging/Log.h"
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 #include <string>
@@ -349,5 +350,280 @@ namespace IW5::mw2
         collection.AddAssetCreator(std::make_unique<SoundConverter>(memory));
         collection.AddAssetCreator(std::make_unique<LoadedSoundConverter>(memory));
         collection.AddAssetCreator(std::make_unique<SndCurveConverter>(memory));
+    }
+} // namespace IW5::mw2
+
+// ---------------------------------------------------------------------------------------------- MW3 -> MW2
+// The inverse of the tables above. MW3 channels without an MW2 counterpart become "auto" (MW2 3). The MW3 only
+// fields (volModIndex, masterPriority, masterPercentage) are dropped.
+namespace
+{
+    int Mw3ToMw2Channel(const int mw3)
+    {
+        for (auto mw2 = 0; mw2 < 64; mw2++)
+        {
+            if (Mw2ToMw3Channel(mw2) == mw3)
+                return mw2;
+        }
+        return -1;
+    }
+
+    template<typename T> XAssetInfo<T>* FindMw3(const std::string& name)
+    {
+        auto* info = IW5::mw2::GetGlobalAsset<T>(name);
+        if (!info || info->IsReference())
+            return nullptr;
+        return info;
+    }
+
+    class SndCurveToMw2 final : public AssetCreator<IW4::AssetSoundCurve>, Base
+    {
+    public:
+        using Base::Base;
+
+        AssetCreationResult CreateAsset(const std::string& assetName, AssetCreationContext& context) override
+        {
+            const auto* info = FindMw3<IW5::SndCurve>(assetName);
+            if (!info)
+                return AssetCreationResult::NoAction();
+            auto* c = m_memory.Alloc<IW4::SndCurve>();
+            std::memcpy(c, info->Asset(), sizeof(*c));
+            c->filename = m_memory.Dup(assetName.c_str());
+            return AssetCreationResult::Success(context.AddAsset<IW4::AssetSoundCurve>(assetName, c));
+        }
+    };
+
+    class LoadedSoundToMw2 final : public AssetCreator<IW4::AssetLoadedSound>, Base
+    {
+    public:
+        using Base::Base;
+
+        AssetCreationResult CreateAsset(const std::string& assetName, AssetCreationContext& context) override
+        {
+            // "mw3/<path>": MW3 audio under its own name, because MW2 has audio files with the same paths
+            const auto* info = FindMw3<IW5::LoadedSound>(assetName.starts_with("mw3/") ? assetName.substr(4) : assetName);
+            if (!info)
+                return AssetCreationResult::NoAction();
+            const auto& s = info->Asset()->sound;
+            const auto format = static_cast<int>(s.info.format);
+            const auto channels = static_cast<int>(s.info.channels);
+            const auto bits = static_cast<int>(s.info.bits);
+            if ((format != 1 && format != 17) || channels <= 0 || bits <= 0 || !s.data)
+            {
+                con::error("Loaded sound \"{}\": cannot convert (format {}, {} channels, {} bits)", assetName, format, channels, bits);
+                return AssetCreationResult::Failure();
+            }
+
+            auto* l = m_memory.Alloc<IW4::LoadedSound>();
+            l->name = m_memory.Dup(assetName.c_str());
+            auto& d = l->sound.info;
+            d.format = format;
+            d.data_ptr = nullptr;
+            d.data_len = s.info.data_len;
+            d.rate = s.info.rate;
+            d.bits = bits;
+            d.channels = channels;
+            d.block_size = s.info.block_size;
+            d.initial_ptr = nullptr;
+#ifdef ARCH_x64
+            // MW3 x64 does not store the sample count: PCM from the size, IMA ADPCM from the block layout
+            if (format == 1)
+                d.samples = static_cast<unsigned>(static_cast<unsigned long long>(s.info.data_len) * 8u / static_cast<unsigned>(bits * channels));
+            else
+                d.samples = s.info.block_size ? s.info.data_len / s.info.block_size * ((s.info.block_size - 4u * channels) * 2u / channels + 1u) : 0u;
+#else
+            d.samples = s.info.samples;
+#endif
+            l->sound.data = s.data; // shared with the loaded MW3 zone
+            return AssetCreationResult::Success(context.AddAsset<IW4::AssetLoadedSound>(assetName, l));
+        }
+    };
+
+    class SoundToMw2 final : public AssetCreator<IW4::AssetSound>, Base
+    {
+    public:
+        using Base::Base;
+
+        AssetCreationResult CreateAsset(const std::string& assetName, AssetCreationContext& context) override
+        {
+            // "mw3_<name>" is the MW3 sound <name> under its own name: weapon sounds share names with MW2 sounds,
+            // and the game would play the MW2 one
+            const auto own = assetName.starts_with("mw3_");
+            const auto* info = FindMw3<IW5::snd_alias_list_t>(own ? assetName.substr(4) : assetName);
+            if (!info)
+                return AssetCreationResult::NoAction();
+            const auto* src = info->Asset();
+
+            m_own = own;
+            auto* list = m_memory.Alloc<IW4::snd_alias_list_t>();
+            AssetRegistration<IW4::AssetSound> registration(assetName, list);
+            list->aliasName = m_memory.Dup(assetName.c_str());
+            list->count = src->count;
+            if (src->head && src->count > 0)
+            {
+                list->head = m_memory.Alloc<IW4::snd_alias_t>(static_cast<size_t>(src->count));
+                for (auto i = 0; i < src->count; i++)
+                {
+                    m_own = own;
+                    if (!ConvertAlias(src->head[i], list->head[i], context, registration))
+                        return AssetCreationResult::Failure();
+                    if (own)
+                    {
+                        list->head[i].aliasName = list->aliasName;
+                        Rename(list->head[i].secondaryAliasName, assetName, context, registration);
+                        Rename(list->head[i].chainAliasName, assetName, context, registration);
+                    }
+                }
+            }
+            return AssetCreationResult::Success(context.AddAsset(std::move(registration)));
+        }
+
+    private:
+        bool m_own = false; // converting a "mw3_" sound
+
+        // layers and chains of a renamed sound must also be the MW3 ones
+        void Rename(const char*& name, const std::string& self, AssetCreationContext& context, GenericAssetRegistration& registration)
+        {
+            if (!name || !name[0] || !FindMw3<IW5::snd_alias_list_t>(name))
+                return;
+            const auto renamed = std::string("mw3_") + name;
+            if (renamed != self)
+            {
+                auto* dependency = context.LoadDependency<IW4::AssetSound>(renamed);
+                if (!dependency)
+                    return;
+                registration.AddDependency(dependency);
+            }
+            name = m_memory.Dup(renamed.c_str());
+        }
+
+        bool ConvertAlias(const IW5::snd_alias_t& s, IW4::snd_alias_t& d, AssetCreationContext& context, GenericAssetRegistration& registration)
+        {
+            d.aliasName = Dup(s.aliasName);
+            d.subtitle = Dup(s.subtitle);
+            d.secondaryAliasName = Dup(s.secondaryAliasName);
+            d.chainAliasName = Dup(s.chainAliasName);
+            d.mixerGroup = Dup(s.mixerGroup);
+            d.sequence = s.sequence;
+            d.volMin = s.volMin;
+            d.volMax = s.volMax;
+            d.pitchMin = s.pitchMin;
+            d.pitchMax = s.pitchMax;
+            d.distMin = s.distMin;
+            d.distMax = s.distMax;
+            d.velocityMin = s.velocityMin;
+
+            const auto mw3Channel = (s.flags >> 9) & 0x3F;
+            auto mw2Channel = Mw3ToMw2Channel(mw3Channel);
+            if (mw2Channel < 0)
+            {
+                con::warn("Sound \"{}\": MW3 channel {} has no known MW2 equivalent, using \"auto\"", s.aliasName ? s.aliasName : "?", mw3Channel);
+                mw2Channel = 3;
+            }
+            d.flags = (s.flags & 0x1F9) | (mw2Channel << 9);
+            d.slavePercentage = s.slavePercentage;
+            d.probability = s.probability;
+            d.lfePercentage = s.lfePercentage;
+            d.centerPercentage = s.centerPercentage;
+            d.startDelay = s.startDelay;
+            d.envelopMin = s.envelopMin;
+            d.envelopMax = s.envelopMax;
+            d.envelopPercentage = s.envelopPercentage;
+
+            if (s.volumeFalloffCurve && s.volumeFalloffCurve->filename)
+            {
+                auto* curve = context.LoadDependency<IW4::AssetSoundCurve>(CleanName(s.volumeFalloffCurve->filename));
+                if (!curve)
+                    return false;
+                registration.AddDependency(curve);
+                d.volumeFalloffCurve = curve->Asset();
+            }
+
+            if (s.soundFile)
+            {
+                auto* sf = m_memory.Alloc<IW4::SoundFile>();
+                sf->type = static_cast<IW4::snd_alias_type_t>(s.soundFile->type);
+                sf->exists = static_cast<char>(s.soundFile->exists);
+                if (s.soundFile->type == IW5::SAT_LOADED)
+                {
+                    const auto* ls = s.soundFile->u.loadSnd;
+                    if (ls && ls->name)
+                    {
+                        auto* loaded = context.LoadDependency<IW4::AssetLoadedSound>((m_own ? "mw3/" : "") + std::string(CleanName(ls->name)));
+                        if (!loaded)
+                        {
+                            con::error("Sound \"{}\": the audio \"{}\" is not in the MW3 zones given with -l", d.aliasName ? d.aliasName : "?", ls->name);
+                            return false;
+                        }
+                        registration.AddDependency(loaded);
+                        sf->u.loadSnd = loaded->Asset();
+                    }
+                }
+                else
+                {
+                    const auto& st = s.soundFile->u.streamSnd;
+                    sf->u.streamSnd.dir = Dup(st.dir);
+                    sf->u.streamSnd.name = Dup(st.name);
+                    if (st.name && st.name[0])
+                    {
+                        const std::string dir = st.dir ? st.dir : "";
+                        IW5::mw2::AddMw3StreamedSoundFile(dir.empty() ? std::format("sound/{}", st.name) : std::format("sound/{}/{}", dir, st.name));
+                    }
+                }
+                d.soundFile = sf;
+            }
+
+            if (s.speakerMap)
+                d.speakerMap = ConvertSpeakerMap(*s.speakerMap);
+            return true;
+        }
+
+        IW4::SpeakerMap* ConvertSpeakerMap(const IW5::SpeakerMap& s)
+        {
+            auto* d = m_memory.Alloc<IW4::SpeakerMap>();
+            d->isDefault = s.isDefault;
+            d->name = Dup(s.name);
+#ifndef ARCH_x64
+            std::memcpy(d->channelMaps, s.channelMaps, sizeof(d->channelMaps));
+#else
+            for (auto a = 0; a < 2; a++)
+            {
+                for (auto b = 0; b < 2; b++)
+                {
+                    const auto& sm = s.channelMaps[a][b];
+                    auto& dm = d->channelMaps[a][b];
+                    dm.speakerCount = 0;
+                    for (auto e = 0; e < sm.speakerCount && sm.speakers; e++)
+                    {
+                        const auto& entry = sm.speakers[e];
+                        auto i = 0;
+                        while (i < dm.speakerCount && dm.speakers[i].speaker != entry.speaker)
+                            i++;
+                        if (i >= 6 || entry.inputChannel >= 2)
+                            continue;
+                        auto& level = dm.speakers[i];
+                        if (i == dm.speakerCount)
+                        {
+                            level.speaker = entry.speaker;
+                            dm.speakerCount++;
+                        }
+                        level.levels[entry.inputChannel] = entry.level;
+                        level.numLevels = std::max(level.numLevels, static_cast<int>(entry.inputChannel) + 1);
+                    }
+                }
+            }
+#endif
+            return d;
+        }
+    };
+} // namespace
+
+namespace IW5::mw2
+{
+    void ConfigureMw3ToMw2SoundConverters(AssetCreatorCollection& collection, MemoryManager& memory)
+    {
+        collection.AddAssetCreator(std::make_unique<SoundToMw2>(memory));
+        collection.AddAssetCreator(std::make_unique<LoadedSoundToMw2>(memory));
+        collection.AddAssetCreator(std::make_unique<SndCurveToMw2>(memory));
     }
 } // namespace IW5::mw2

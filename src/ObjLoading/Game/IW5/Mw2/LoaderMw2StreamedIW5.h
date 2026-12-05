@@ -13,6 +13,9 @@ namespace IW5::mw2
     void AddMw2StreamedSoundFile(const std::string& path);
     void WriteMw2StreamedSounds(const std::string& outDir, const std::string& zoneName);
 
+    // MW3 -> MW2: the same, copying from the MW3 iwds the files that MW2 does not have
+    void AddMw3StreamedSoundFile(const std::string& path);
+
     // Folders registered with AddMw2MainFolder (LoaderMw2IW5.cpp)
     const std::vector<std::string>& GetMw2MainFolders();
 } // namespace IW5::mw2
